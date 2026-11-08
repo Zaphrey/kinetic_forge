@@ -1,6 +1,6 @@
 import bpy
 
-from .export import has_keyframes, keyframes_to_json
+from .export_keyframes import has_keyframes, keyframes_to_json
 from .fracture import CellFractureMissing, fracture
 from .physics import apply_rigid_bodies_to_selected
 
@@ -67,16 +67,22 @@ class KINETIC_FORGE_OT_add_rigidbodies_to_selected(bpy.types.Operator):
 class KINETIC_FORGE_OT_bake_to_keyframes(bpy.types.Operator):
     bl_idname = "kinetic_forge.bake_to_keyframes"
     bl_label = "Bake to Keyframes"
-    bl_description = "Bake the rigid body simulation of the selected objects into keyframes"
+    bl_description = "Bake the rigid body simulation of every rigid body in the scene into keyframes"
     bl_options = {'REGISTER', 'UNDO'}
+
+    @staticmethod
+    def scene_rigid_bodies(context: bpy.types.Context) -> list[bpy.types.Object]:
+        # Hidden objects can't be selected, and Blender's bake only works on selected objects
+        return [o for o in context.scene.objects if o.rigid_body and o.visible_get()]
 
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
-        return context.mode == 'OBJECT' and any(o.rigid_body for o in context.selected_objects)
+        return context.mode == 'OBJECT' and bool(cls.scene_rigid_bodies(context))
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         rewind_simulation(context)
         scene = context.scene
+        view_layer = context.view_layer
 
         # The timeline's active range: the preview range when it's on, otherwise Start to End
         if scene.use_preview_range:
@@ -84,17 +90,45 @@ class KINETIC_FORGE_OT_bake_to_keyframes(bpy.types.Operator):
         else:
             frame_start, frame_end = scene.frame_start, scene.frame_end
 
-        result = bpy.ops.rigidbody.bake_to_keyframes(
-            frame_start=frame_start,
-            frame_end=frame_end,
-            step=1,
-        )
+        bodies = self.scene_rigid_bodies(context)
+
+        # Blender's bake only bakes what's selected, so select every rigid body for it and put
+        # the user's selection back afterwards
+        previous_selection = list(context.selected_objects)
+        previous_active = view_layer.objects.active
+
+        try:
+            for obj in previous_selection:
+                obj.select_set(False)
+            for obj in bodies:
+                obj.select_set(True)
+            view_layer.objects.active = bodies[0]
+
+            result = bpy.ops.rigidbody.bake_to_keyframes(
+                frame_start=frame_start,
+                frame_end=frame_end,
+                step=1,
+            )
+        finally:
+            for obj in bodies:
+                obj.select_set(False)
+            for obj in previous_selection:
+                # Reading a deleted object raises ReferenceError, and hidden ones can't be selected
+                try:
+                    if obj.visible_get():
+                        obj.select_set(True)
+                except ReferenceError:
+                    pass
+            try:
+                view_layer.objects.active = previous_active
+            except ReferenceError:
+                pass
 
         if result != {'FINISHED'}:
             self.report({'ERROR'}, "Baking failed")
             return {'CANCELLED'}
 
-        self.report({'INFO'}, f"Baked frames {frame_start}-{frame_end}")
+        self.report({'INFO'}, f"Baked {len(bodies)} rigid bodies, frames {frame_start}-{frame_end}")
         return {'FINISHED'}
 
 

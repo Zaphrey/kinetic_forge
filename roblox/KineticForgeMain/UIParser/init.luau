@@ -435,12 +435,15 @@ function Parser.CreateDocumentNode(nodeData: Types.NodeData, document: Types.Doc
 		connections = {},
 	}
 	
+	-- Register it with the document here, as InsertAt skips nodes that are already registered
+	Parser.AssignNodePointers(node, document.Pointers)
 	document.Nodes[node.uniqueId] = node
-	
+	document.NodeCount = (document.NodeCount or 0) + 1
+
 	return node
 end
 
-local function RenderNode(node: Types.Node, document: Types.Document?): GuiObject 
+function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObject 
 	-- Stays nil if no prefab matches; checked below
 	local object: GuiObject?
 
@@ -469,7 +472,14 @@ local function RenderNode(node: Types.Node, document: Types.Document?): GuiObjec
 	end
 
 	;(object :: GuiObject).LayoutOrder = node.order or -1
-	
+
+	-- Name the instance after its id so it's easy to find in the Explorer. Set before the inline
+	-- attributes below, so an explicit name attribute still wins.
+	const id = node.attributes.id
+	if typeof(id) == "string" and id ~= "" then
+		object.Name = id
+	end
+
 	if not Shared.ReflectionServiceCache[node.classname] then
 		error(`Invalid ClassName: {node.classname}`)
 	end
@@ -642,83 +652,87 @@ function RecursiveClear(t: any)
 	end
 end
 
+-- Removes a node and its children from the document and destroys their elements. Runs both when
+-- a node is deleted through the page and when its element is destroyed from outside (through the
+-- "cleanup" connection), so it has to be safe to reach the same node more than once.
 function ClearNode(node: Types.Node, document: Types.Document): boolean
-	local connectionCount = 0
-	
+	-- Read up front: RecursiveClear below empties the node, uniqueId included
+	const id = node.uniqueId
+	const parentId = node.parentId
+
+	-- Already cleared, or never part of this document
+	if not id or not document.Nodes or document.Nodes[id] ~= node then
+		return false
+	end
+
+	-- Unregister first, so anything that fires while this runs (e.g. a child's Destroying) sees
+	-- the node as gone and doesn't clear it a second time
+	document.Nodes[id] = nil
+
+	if document.NodeCount then
+		document.NodeCount -= 1
+	end
+
+	-- Disconnect before destroying the element, otherwise its own "cleanup" connection would fire
 	if node.connections then
 		for _, connection in node.connections do
-			connectionCount += 1
 			connection:Disconnect()
 		end
 	end
-	
-	if node.eventHandlers then
-		for n, v in node.eventHandlers do
-			if document.Functions[v] then
-				document.Functions[v] = nil
+
+	if node.eventHandlers and document.Functions then
+		for _, functionKey in node.eventHandlers do
+			document.Functions[functionKey] = nil
+		end
+	end
+
+	-- A copy: each child removes itself from this list as it's cleared, which would skip entries
+	if node.childIds then
+		for _, childId in table.clone(node.childIds) do
+			const child = document.Nodes[childId]
+
+			if child then
+				ClearNode(child, document)
 			end
 		end
 	end
-	
-	--warn(`Cleaned up {connectionCount} connections`)
-	
+
 	if node.element then
 		node.element:Destroy()
 	end
-	
-	if node.childIds then
-		for _, childId in node.childIds do
-			if document.Nodes[childId] then
-				--print("CLEARING CHILD: ", childId)
-				ClearNode(document.Nodes[childId], document)
-			end
-		end
-	end
-	
+
 	if document.Pointers then
 		for _, class in document.Pointers.Class do
-			const nodeIndex = table.find(class, node.uniqueId)
+			const nodeIndex = table.find(class, id)
 
 			if nodeIndex then
 				table.remove(class, nodeIndex)
 			end
 		end
 
-		for attribute, id in document.Pointers.Id do
-			if id == node.uniqueId then
+		for attribute, pointerId in document.Pointers.Id do
+			if pointerId == id then
 				document.Pointers.Id[attribute] = nil
 			end
 		end
 	end
 
-	if node.parentId and document.Nodes[node.parentId] and document.Nodes[node.parentId].childIds then
-		const childIndex = table.find(document.Nodes[node.parentId].childIds, node.uniqueId)
+	const parent = parentId and document.Nodes[parentId]
+
+	if parent and parent.childIds then
+		const childIndex = table.find(parent.childIds, id)
 
 		if childIndex then
-			table.remove(document.Nodes[node.parentId].childIds, childIndex)
+			table.remove(parent.childIds, childIndex)
 		end
 	end
-	
-	if Shared.UniqueStrings and node.uniqueId and Shared.UniqueStrings[node.uniqueId] then
-		Shared.UniqueStrings[node.uniqueId] = nil
+
+	if Shared.UniqueStrings then
+		Shared.UniqueStrings[id] = nil
 	end
 
 	RecursiveClear(node)
-	
-	if document and document.NodeCount and document.Nodes then
-		document.NodeCount -= 1
-	
-		if document.Nodes[node.uniqueId] then
-			document.Nodes[node.uniqueId] = nil
-		end
-		
-		--if document.NodeCount == 0 and document.Destroying then
-		--	document.Destroying:Fire()
-		--	document.Destroying:Destroy()
-		--	RecursiveClear(document)
-		--end
-	end
-	
+
 	return true
 end
 
@@ -742,14 +756,26 @@ function Parser.InsertAt(object: Types.Node | string, newObject: Types.Node, off
 	newObject.order = object.order and object.order + offset
 	newObject.parentId = parentId or object.parentId
 
-	table.insert(object.childIds, newObject.uniqueId)
+	-- The new node belongs in its parent's childIds, next to `object` when that's a sibling
+	const parent = newObject.parentId and document.Nodes[newObject.parentId]
+
+	if parent then
+		const siblingPosition = table.find(parent.childIds, object.uniqueId)
+
+		if siblingPosition then
+			table.insert(parent.childIds, siblingPosition + offset, newObject.uniqueId)
+		else
+			table.insert(parent.childIds, newObject.uniqueId)
+		end
+	end
 
 	if not document.Nodes[newObject.uniqueId] then
 		Parser.AssignNodePointers(newObject, document.Pointers)
 		document.Nodes[newObject.uniqueId] = newObject
+		document.NodeCount = (document.NodeCount or 0) + 1
 	end
 
-	const uiElement = RenderNode(newObject, document)
+	const uiElement = Parser.RenderNode(newObject, document)
 	Parser.CreateCleanupConnection(newObject, uiElement, document)
 
 	if newObject.element and newObject.parentId and document.Nodes[newObject.parentId] and document.Nodes[newObject.parentId].element then
@@ -876,7 +902,7 @@ function Parser.Render(document: Types.Document): Page
 	end
 	
 	for _, node in document.Nodes do	
-		const object = RenderNode(node, document)
+		const object = Parser.RenderNode(node, document)
 		Parser.CreateCleanupConnection(node, object, document)
 		
 		if not node.parentId then

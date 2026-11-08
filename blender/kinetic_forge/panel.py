@@ -1,5 +1,8 @@
 import bpy
 
+from . import server
+from .props import get_preferences
+
 
 class KineticForgePanel(bpy.types.Panel):
     bl_idname = "OBJECT_PT_kinetic_forge"
@@ -54,6 +57,19 @@ class KineticForgePanel(bpy.types.Panel):
         box.label(text="Export")
         box.operator("kinetic_forge.bake_to_keyframes", icon='KEYFRAME')
         box.operator("kinetic_forge.copy_keyframes", icon='COPYDOWN')
+
+        box.separator(type="LINE")
+
+        preferences = get_preferences(context)
+        if preferences:
+            box.prop(preferences, "server_port")
+
+        if server.last_error:
+            box.label(text=server.last_error, icon='ERROR')
+        elif server.current:
+            box.label(text=f"Server running on port {server.current.port}", icon='CHECKMARK')
+        else:
+            box.label(text="Server stopped", icon='CANCEL')
 
 
         # box = layout.box()

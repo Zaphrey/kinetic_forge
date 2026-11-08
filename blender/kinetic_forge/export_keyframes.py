@@ -1,6 +1,6 @@
 import json
 import math
-
+# from export_keyframes import keyframes_to_json
 import bpy
 from bpy_extras import anim_utils
 from mathutils import Euler
@@ -8,7 +8,6 @@ from mathutils import Euler
 # Must match the multipliers in Roblox's KeyframeData
 POSITION_SCALE = 10000
 ROTATION_SCALE = 100000
-
 
 def keyframe_channels(obj: bpy.types.Object) -> list[bpy.types.FCurve]:
     """The object's location and rotation_euler curves, or an empty list if it has none."""
@@ -36,6 +35,7 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
     Store keyframe data as:
     {
         fps: number,
+        objects: { string } # An array of required object names
         frames: {
             # Create a map of frames
             dict[frame] = {
@@ -47,10 +47,18 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
     """
 
     data = {}
+    names = {}
+    collections = set()
 
     # Every animated mesh in the scene, so the export doesn't depend on what's selected
     for obj in scene.objects:
         f_curves = keyframe_channels(obj)
+
+        if not names.get(obj.name) and obj.type == 'MESH' and any(keyframe_channels(obj)):
+            names[obj.name] = len(names) + 1
+            if obj.users_collection != "RigidBodyWorld":
+                collections.update(obj.users_collection)
+
         if not f_curves:
             continue
 
@@ -74,12 +82,15 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
             obj_data[frame][3:6] = [round(x * ROTATION_SCALE * w_sign) for x in quaternion[1:4]]
             obj_data[frame][0:3] = [round(x * POSITION_SCALE) for x in obj_data[frame][0:3]]
 
-            data.setdefault(frame, {})[obj.name] = obj_data[frame]
+            data.setdefault(frame, {})[names.get(obj.name)] = obj_data[frame]
 
     # Roblox keyframes are timed in seconds, so it needs the frame rate to convert
     render = scene.render
+
     return {
         "fps": render.fps / render.fps_base,
+        "collection": ", ".join(sorted(c.name for c in collections)),
+        "objects": {v: k for k, v in names.items()},
         # Objects can have different keyframes, so put the frames back in order
         "frames": dict(sorted(data.items())),
     }

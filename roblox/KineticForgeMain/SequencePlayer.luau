@@ -46,7 +46,7 @@ end
 
 -- Poses the assembly on the sequence's first frame and holds it there. Poses are relative to each
 -- piece's first-frame position, so this puts every piece back where the rig was generated.
-function Player.ShowFirstFrame(sequence: KeyframeSequence, assembly: Types.Assembly, trove: Trove.Trove): Trove.Trove
+function Player.ShowFirstFrame(sequence: KeyframeSequence, assembly: Types.Assembly, trove: Trove.Trove): (Trove.Trove, AnimationTrack)
     const track, animTrove = LoadTrack(sequence, assembly, trove)
 
     track:Play(0)
@@ -56,10 +56,10 @@ function Player.ShowFirstFrame(sequence: KeyframeSequence, assembly: Types.Assem
     -- Pieces only move in Edit mode when the Animator is stepped
     assembly.AnimationController.Animator:StepAnimations(0)
 
-    return animTrove
+    return animTrove, track
 end
 
-function Player.LoadSequence(sequence: KeyframeSequence, assembly: Types.Assembly, trove: Trove.Trove): Trove.Trove
+function Player.LoadSequence(sequence: KeyframeSequence, assembly: Types.Assembly, trove: Trove.Trove): (Trove.Trove, AnimationTrack)
     const animationClip, animTrove = LoadTrack(sequence, assembly, trove)
     -- animationClip.Looped = false
     animationClip.Looped = true
@@ -74,7 +74,7 @@ function Player.LoadSequence(sequence: KeyframeSequence, assembly: Types.Assembl
         end   
     end))   
 
-    return animTrove 
+    return animTrove, animationClip
 end 
  
 return Player 

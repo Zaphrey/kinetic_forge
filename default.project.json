@@ -21,7 +21,13 @@
       "Types": { "$path": "roblox/KineticForgeMain/Types.luau" },
       "Trove": { "$path": "roblox/KineticForgeMain/Trove.luau" },
       "Markup": { "$path": "roblox/KineticForgeMain/Markup" },
-      "UIParser": { "$path": "roblox/KineticForgeMain/UIParser" }
+      "UIParser": { "$path": "roblox/KineticForgeMain/UIParser" },
+      "Simulation": {
+        "$path": "roblox/KineticForgeMain/Simulation.luau"
+      },
+      "DBVH": {
+        "$path": "roblox/KineticForgeMain/DBVH.luau"
+      }
     }
   }
 }

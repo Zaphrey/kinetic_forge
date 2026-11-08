@@ -56,7 +56,7 @@ const function Start()
         -- Remove whatever App made before it failed, so it can't keep running alongside later reloads
         newTrove:Destroy()
         trove = nil
-        warn(`Kinetic Forge failed to start: {err}`)
+        warn(`Kinetic Forge failed to start: {err}, {debug.traceback()}`)
     end
 end
 

@@ -127,6 +127,7 @@ export type StyleProps = {
 	CanvasPosition: (Vector2 | StyleToken)?,
 	CanvasSize: (UDim2 | StyleToken)?,
 	ClearTextOnFocus: (boolean | StyleToken)?,
+	ClipsDescendants: (boolean | StyleToken)?,
 	CursorPosition: (number | StyleToken)?,
 	ElasticBehavior: (Enum.ElasticBehavior | StyleToken)?,
 	Font: (Enum.Font | StyleToken)?,

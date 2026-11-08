@@ -15,7 +15,7 @@ for name in list(sys.modules):
         del sys.modules[name]
 
 import kinetic_forge
-from kinetic_forge.export import keyframes_to_json
+from kinetic_forge.export_keyframes import keyframes_to_json
 
 def reset_scene() -> None:
     if bpy.context.object and bpy.context.object.mode != 'OBJECT':

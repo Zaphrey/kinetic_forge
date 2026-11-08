@@ -6,6 +6,9 @@
 
 local HttpService = game:GetService("HttpService")
 
+const PluginTypes = require("./Types")
+type Assembly = PluginTypes.Assembly
+
 -- Must match the multipliers in the Blender exporter
 local POSITION_SCALE = 10000
 local ROTATION_SCALE = 100000
@@ -77,11 +80,11 @@ function KeyframeData.ToCFrame(keyframe: Keyframe): CFrame
 end
 
 -- Parses the string pasted from Blender. Errors if it isn't valid JSON.
-function KeyframeData.Decode(json: string): Animation
-	local raw = HttpService:JSONDecode(json)
-	if type(raw) ~= "table" or type(raw.fps) ~= "number" or type(raw.frames) ~= "table" then
-		error("Keyframe data must be {fps, frames}. Re-export it from Blender.", 2)
-	end
+function KeyframeData.Decode(raw: { fps: number, collection: { string }, objects: { string }, frames: { any } }): Animation
+	-- local raw = HttpService:JSONDecode(json)
+	-- if type(raw) ~= "table" or type(raw.fps) ~= "number" or type(raw.frames) ~= "table" then
+	-- 	error("Keyframe data must be {fps, frames}. Re-export it from Blender.", 2)
+	-- end
 
 	local animation: Animation = {
 		fps = raw.fps,
@@ -93,11 +96,14 @@ function KeyframeData.Decode(json: string): Animation
 	local firstFrames: { [string]: number } = {}
 
 	for frameKey, keyframes in raw.frames do
+		-- print(frameKey, keyframes)
 		-- JSON object keys are always strings
 		local frame = tonumber(frameKey) :: number
 		local pose: Pose = {}
 
-		for name, keyframe in keyframes do
+		for nameKey, keyframe in keyframes do
+			const name = raw.objects[nameKey]
+
 			if type(keyframe) ~= "table" or #keyframe ~= 6 then
 				error(`Frame {frameKey}, part {name}: expected [px, py, pz, qx, qy, qz]`, 2)
 			end
@@ -193,6 +199,46 @@ function KeyframeData.GetConstraints(assembly: Model): { [string]: AnimationCons
 	end
 
 	return constraints
+end
+
+-- Checks that a model is a rig keyframes can be played on: it has the root part and Animator
+-- that Skeleton.Generate adds, and a joint driving every part named in objectNames (the objects
+-- in the synced animation). Returns the model typed as an Assembly when it's valid, otherwise nil
+-- and a short reason that can be shown to the user.
+function KeyframeData.ValidateRig(model: Model, objectNames: { string }?): (Assembly?, {string})
+	const primaryPart = model.PrimaryPart
+	const warnings = {}
+
+	if not primaryPart or primaryPart.Name ~= ROOT_NAME then
+		return nil, {"No Skeleton: Generate One First"}
+	end
+
+	const controller = model:FindFirstChild("AnimationController")
+	if not controller or not controller:IsA("AnimationController") or not controller:FindFirstChildOfClass("Animator") then
+		return nil, {"No Animator: Generate Skeleton Again"}
+	end
+
+	if objectNames then
+		const constraints = KeyframeData.GetConstraints(model)
+		-- local missing = 0
+		-- local firstMissing: string? = nil
+
+		for _, name in objectNames do
+			if not constraints[name] then
+				-- missing += 1
+				-- firstMissing = firstMissing or name
+				table.insert(warnings, `Missing Joint: {name}`)
+			end
+		end
+
+		-- if missing == 1 then
+		-- 	return model :: Assembly, `Missing Joint: {firstMissing}`
+		-- elseif missing > 1 then
+		-- 	return model :: Assembly, `Missing {missing} Joints (e.g. {firstMissing})`
+		-- end
+	end
+
+	return model :: Assembly, warnings
 end
 
 -- Finds how the importer turned and scaled the model, by matching where each part starts in
@@ -360,12 +406,17 @@ function KeyframeData.ApplyAnimationDataToAssembly(animation: Animation, assembl
 			-- Skip parts the rig has no joint for
 			if not constraints[objName] then
 				continue
-			end
+			end 
 
 			-- Same rest-relative offset ApplyFrame writes to Transform
 			const pose = Instance.new("Pose")
 			pose.Name = objName
-			pose.CFrame = animation.rest[objName]:Inverse() * objCFrame
+			const cf = (animation.rest[objName]:Inverse() * objCFrame)
+
+			-- Offset by an arbitratily small enough number to force roblox to recompute the CFrame
+			-- This is what was causing the sudden rotations from one keyframe to another 
+			-- Not the desired fix, but it's the only thing that's helped.
+			pose.CFrame = (cf * CFrame.Angles(1e-10, 0, 0)):Orthonormalize()
 			pose.Parent = rootPose
 
 			-- Roblox turns each pose into the quaternion with w >= 0 to interpolate. When a part's
