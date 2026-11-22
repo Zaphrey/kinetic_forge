@@ -9,6 +9,8 @@ const Skeleton = {}
 
 function Skeleton.Generate(assembly: Model)
     const assemblyChildren = assembly:GetChildren()
+    -- The model's own pivot, kept as it is (see below). Only the parts' pivots are reset
+    const modelPivot = assembly:GetPivot()
 
     local positionSum = Vector3.zero
     const parts: { BasePart } = {}
@@ -26,12 +28,16 @@ function Skeleton.Generate(assembly: Model)
         local skeletonAttachment = child:FindFirstChild(ATTACHMENT_NAME) :: Attachment?
 
         if not skeletonAttachment then
+            -- The pivot goes back to the part's centre. Importers leave it in different places
+            -- (the Blender origin, the scene origin, ...), but the keyframes move each mesh's
+            -- bounding-box centre, which is where Roblox puts the part itself (see
+            -- collect_keyframes in the Blender add-on). Doesn't move the part
+            child.PivotOffset = CFrame.identity
+
             const attachment = Instance.new("Attachment")
             attachment.Name = ATTACHMENT_NAME
-            -- The importer puts the pivot at the Blender object's origin, which is what the
-            -- keyframes move. Only its position is used: the pivot's rotation is the
-            -- importer's Z-up axis frame, not the object's rotation.
-            attachment.CFrame = CFrame.new(child.PivotOffset.Position)
+            -- At the part's centre, the point the keyframes move
+            attachment.CFrame = CFrame.identity
             attachment.Parent = child
             skeletonAttachment = attachment
         end
@@ -58,6 +64,10 @@ function Skeleton.Generate(assembly: Model)
         const rootPart = root :: BasePart
         rootPart.Anchored = true
         assembly.PrimaryPart = rootPart
+
+        -- With a PrimaryPart, the model's pivot becomes that part's pivot, which would move it to
+        -- the root. The root's pivot offset is set so the model's pivot stays where it was
+        rootPart.PivotOffset = rootPart.CFrame:ToObjectSpace(modelPivot)
 
         for i, part in parts do
             if part:FindFirstChildOfClass("AnimationConstraint") then

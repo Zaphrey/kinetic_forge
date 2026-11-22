@@ -31,6 +31,7 @@ export type Trove = {
 type TroveInternal = Trove & {
 	_objects: { any },
 	_cleaning: boolean,
+	_destroyed: boolean,
 	_findAndRemoveFromObjects: (self: TroveInternal, object: any, cleanup: boolean) -> boolean,
 	_cleanupObject: (self: TroveInternal, object: any, cleanupMethod: string?) -> (),
 }
@@ -292,6 +293,7 @@ function Trove.new(): Trove
 
 	self._objects = {}
 	self._cleaning = false
+	self._destroyed = false
 
 	return (self :: any) :: Trove
 end
@@ -352,6 +354,15 @@ function Trove.Add(self: TroveInternal, object: Trackable, cleanupMethod: string
 	end
 
 	local cleanup = getObjectCleanupFunction(object, cleanupMethod)
+
+	-- Kinetic Forge change: a destroyed trove cleans up whatever is added to it straight away.
+	-- Otherwise code that finishes after the trove is gone (a deferred task, a thread waiting on
+	-- a request) would add to it, and nothing would ever clean that up
+	if self._destroyed then
+		self:_cleanupObject(object, cleanup)
+		return object
+	end
+
 	table.insert(self._objects, { object, cleanup })
 
 	return object
@@ -778,13 +789,16 @@ end
 --[=[
 	@method Destroy
 	@within Trove
-	Alias for `trove:Clean()`.
+	Cleans the trove, like `trove:Clean()`, and marks it destroyed: anything added to it
+	afterwards is cleaned up straight away instead of being kept.
 
 	```lua
 	trove:Destroy()
 	```
 ]=]
 function Trove.Destroy(self: TroveInternal)
+	-- Kinetic Forge change: see Add
+	self._destroyed = true
 	self:Clean()
 end
 

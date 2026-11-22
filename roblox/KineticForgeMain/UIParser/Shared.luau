@@ -93,6 +93,13 @@ function Shared.CacheSourceImageSizes(source: string)
 	end
 end
 
+-- Stands in for a child element in its parent's text, so the parent knows where the child goes
+-- among the words (see Node.inlineChildren). Control characters, so it can't clash with text
+Shared.INLINE_MARKER_PATTERN = "\1([^\2]+)\2"
+
+function Shared.InlineMarker(uniqueId: string): string
+	return `\1{uniqueId}\2`
+end
 
 Shared.UniqueStrings = {} :: {
 	[string]: boolean

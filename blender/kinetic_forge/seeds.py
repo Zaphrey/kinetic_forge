@@ -3,6 +3,8 @@ import random
 import bpy
 from mathutils import Vector, bvhtree
 
+from .physics import point_inside
+
 SAMPLE_ITER_FAIL_LIMIT = 1000
 
 
@@ -30,9 +32,9 @@ def sample_seeds(obj: bpy.types.Object, seed_count: int, bb_min: Vector, bb_max:
 
         local = world_to_local @ sample
 
-        location, normal, index, distance = sample_tree.find_nearest(local)
-
-        if location is not None and (local - location).dot(normal) < 0:
+        # Ray counting rather than the nearest face's normal, which near an inside corner can
+        # belong to the wrong face and let points in the empty notch through
+        if point_inside(sample_tree, local):
             seeds.append(sample)
             sample_iterations = 0
         else:

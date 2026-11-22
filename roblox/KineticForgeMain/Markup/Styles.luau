@@ -62,19 +62,26 @@ end
 
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+const WHITE = Color3.fromHex("#c7c7c7")
+const CONTAINER = Color3.fromHex("#292a2e")
+const HOVER = Color3.fromHex("#17181a")
+
 -- Names must be valid attribute names: letters, digits and underscores only
 SetTokens({
 	-- Accent = Color3.fromRGB(164, 58, 58),
 	-- BodyFont = Font.fromEnum(Enum.Font.RobotoMono),
 	Padding = UDim.new(0, 4),
-	ButtonPadding = UDim.new(0, 8),
-	CornerRadius = UDim.new(0, 0),
-	ContainerColor = Color3.fromHex("#333333"),
-	ContainerStrokeColor = Color3.fromRGB(164, 166, 177),
-	ButtonStrokeColor = Color3.fromRGB(164, 166, 177),
-	ButtonColor = Color3.fromHex("#333333"),
-	TextColor = Color3.fromHex("#F5F5F5"),
-	FontSize = 16
+	ButtonPadding = UDim.new(0, 4),
+	CornerRadius = UDim.new(0, 1),
+	ContainerColor = CONTAINER,
+	ContainerStrokeColor = WHITE,
+	ButtonStrokeColor = WHITE,
+	ButtonColor = CONTAINER,
+	ButtonHover = HOVER,
+	TextColor = WHITE,
+	FontSize = 14,
+	FontFace = Font.fromName("RobotoMono", Enum.FontWeight.Regular, Enum.FontStyle.Normal),
+	FontFaceBold = Font.fromName("RobotoMono", Enum.FontWeight.Bold, Enum.FontStyle.Normal),
 })
 
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -186,11 +193,24 @@ SetRule(".textlabel,.textbox", {
 	Size = UDim2.fromScale(1, 0),
 	TextWrapped = true,
 	BackgroundTransparency = 1,
-	FontFace = Font.fromEnum(Enum.Font.RobotoMono),
+	FontFace = "$FontFace",
 	TextSize = "$FontSize",
 	TextXAlignment = Enum.TextXAlignment.Left,
-	TextColor3 = "$TextColor"
+	TextColor3 = "$TextColor",
+	ClearTextOnFocus = false,
 })
+
+SetRule(".min-size", {
+	AutomaticSize = Enum.AutomaticSize.XY,
+	Size = UDim2.fromScale(0, 0)
+}).Priority = 6
+
+-- Keeps text on one line and cuts it off with "..." where it runs out of room. Above .textlabel,
+-- whose wrapping it overrides
+SetRule(".truncate", {
+	TextWrapped = false,
+	TextTruncate = Enum.TextTruncate.AtEnd,
+}).Priority = 6
 
 SetRule(".assembly-name", {
 	["::UICorner"] = {
@@ -232,7 +252,7 @@ SetRule(".textbutton", {
 	AutomaticSize = Enum.AutomaticSize.Y,
 	Size = UDim2.new(1, 0, 0, 20),
 	BackgroundTransparency = 0,
-	FontFace = Font.fromEnum(Enum.Font.RobotoMono),
+	FontFace = "$FontFace",
 	TextSize = "$FontSize",
 	TextTruncate = Enum.TextTruncate.AtEnd,
 	BackgroundColor3 = "$ButtonColor",
@@ -240,9 +260,19 @@ SetRule(".textbutton", {
 })
 
 SetRule(".divider", {
-	Size = UDim2.new(1, 0, 0, 1),
-	BackgroundColor3 = "$ButtonStrokeColor"
-})
+	["::UIStroke"] = {
+		Color = "$ButtonStrokeColor",
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Transparency = .5
+	},
+	Size = UDim2.new(1, 0, 0, 2),
+	ImageColor3 = "$ButtonStrokeColor",
+	BackgroundColor3 = "$ButtonStrokeColor",
+	BackgroundTransparency = .9,
+	ImageTransparency = 0,
+	ScaleType = Enum.ScaleType.Tile,
+	TileSize = UDim2.fromOffset(16, 16),
+}).Priority = 5
 
 SetRule(".layer", {
 	BackgroundColor3 = Color3.fromRGB(),
@@ -271,11 +301,43 @@ SetRule(".flex", {
 	},
 })
 
-SetRule(".flex-box-shrink", {
+SetRule(".flex-grow", {
+	["::UIFlexItem"] = {
+		FlexMode = Enum.UIFlexMode.Grow,
+	},
+})
+
+SetRule(".flex-shrink", {
+	["::UIFlexItem"] = {
+		FlexMode = Enum.UIFlexMode.Shrink,
+	},
+})
+
+SetRule(".flex-box-no-shrink", {
 	["::UIFlexItem"] = {
 		FlexMode = Enum.UIFlexMode.Custom,
 		ShrinkRatio = 0,
-		GrowRatio = 0
+		GrowRatio = 0.001
+	},
+})
+
+SetRule(".limit-flex", {
+	Size = UDim2.new(0, 28, 0, 28),
+	AutomaticSize = Enum.AutomaticSize.Y
+}).Priority = 4
+
+SetRule(".fit-content", {
+	["::UIFlexItem"] = { FlexMode = Enum.UIFlexMode.None },
+	Size = UDim2.new(0, 0, 0, 20),
+	AutomaticSize = Enum.AutomaticSize.XY,
+}).Priority = 6
+
+
+SetRule(".flex-box-shrink", {
+	["::UIFlexItem"] = {
+		FlexMode = Enum.UIFlexMode.Custom,
+		ShrinkRatio = 0.001,
+		GrowRatio = 0.001
 	},
 
 	Size = UDim2.new(0, 0, 0, 20),
@@ -333,6 +395,17 @@ SetRule(".list-horizontal", {
 	},
 })
 
+SetRule(".list-horizontal-no-padding", {
+	["::UIListLayout"] = {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		HorizontalFlex = Enum.UIFlexAlignment.SpaceAround,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		-- VerticalFlex = Enum.UIFlexAlignment.SpaceEvenly,
+		-- Wraps = true,
+	},
+})
+
 -- SetRule(".textbox", {
 -- 	-- Full width, fixed 200 px tall. Pasted data is long, so it shouldn't grow with its text.
 -- 	Size = UDim2.new(1, 0, 0, 100),
@@ -340,6 +413,17 @@ SetRule(".list-horizontal", {
 -- 	TextTruncate = Enum.TextTruncate.AtEnd,
 -- 	TextYAlignment = Enum.TextYAlignment.Top
 -- })
+
+SetRule(".list-vertical-main", {
+	["::UIListLayout"] = {
+		FillDirection = Enum.FillDirection.Vertical,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		-- VerticalFlex = Enum.UIFlexAlignment.SpaceEvenly,
+		-- Wraps = true,
+	},
+})
 
 SetRule(".list-vertical", {
 	["::UIListLayout"] = {
@@ -473,7 +557,7 @@ SetRule(".radial-grid", {
 
 SetRule(".clip", {
 	ClipsDescendants = true
-})
+}).Priority = 5
 
 -- Centred so the zoom (a UIScale App adds) shrinks it towards the middle. App sets its Size:
 -- the node window's size divided by the zoom, so once scaled it exactly fills the window.
@@ -546,6 +630,196 @@ SetRule(".missing-joint", {
 
 SetRule(".left-justify", {
 	TextXAlignment = Enum.TextXAlignment.Left
+})
+
+-- SetRule(".max-y-250", {
+-- 	["::UISizeConstraint"] = {
+-- 		MaxSize = Vector2.new(math.huge, 100)
+-- 	}
+-- }).Priority = 5
+
+-- SetRule(".automatic-canvas-size-y", {
+-- 	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+-- })
+
+SetRule(".scroll-container", {
+	-- ["::UISizeConstraint"] = {
+	-- 	MaxSize = Vector2.new(100, 10)
+	-- },
+	Size = UDim2.new(1, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	ClipsDescendants = true
+}).Priority = 12
+
+-- A scroller that grows to fit the Frame inside it, up to a cap, then scrolls. FitScroll sets its
+-- height, so this leaves Size and AutomaticSize alone: a styled value would override it.
+SetRule(".fit-scroll", {
+	CanvasSize = UDim2.fromScale(0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+	-- The bar takes its own space when it shows, so it never covers the content
+	VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+	ScrollBarThickness = 1,
+}).Priority = 6
+
+-- The content Frame inside a fit-scroll. As wide as the scroller and exactly as tall as what's in
+-- it, so its height is what FitScroll sizes the scroller from.
+SetRule(".fit-scroll > Frame", {
+	["::UIPadding"] = {
+		PaddingLeft = UDim.new(0, 1),
+		PaddingRight = UDim.new(0, 3),
+		PaddingTop = UDim.new(0, 1),
+		PaddingBottom = UDim.new(0, 1),
+	},
+	["::UIListLayout"] = {
+		FillDirection = Enum.FillDirection.Vertical,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		Padding = "$Padding",
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	},
+
+	Size = UDim2.fromScale(1, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1,
+}).Priority = 6 
+
+SetRule(".icon-button", {
+	["::UIListLayout"] = {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		Padding = "$Padding",
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	},
+	Size = UDim2.new(0, 0, 0, 30),
+	AutomaticSize = Enum.AutomaticSize.X
+})
+
+SetRule(".icon-button>TextLabel", {
+	["::UIPadding"] = {
+		PaddingLeft = UDim.new(0, 0),
+		PaddingRight = UDim.new(0, 0),
+		PaddingTop = UDim.new(0, 0),
+		PaddingBottom = UDim.new(0, 0),
+	},
+	Size = UDim2.new(0, 20, 0, 20),
+	AutomaticSize = Enum.AutomaticSize.X
+	-- TextSize = 1,
+})
+
+SetRule(".icon", {
+	["::UIPadding"] = {
+		PaddingLeft = UDim.new(0, 0),
+		PaddingRight = UDim.new(0, 0),
+		PaddingTop = UDim.new(0, 0),
+		PaddingBottom = UDim.new(0, 0),
+	},
+	AutomaticSize = Enum.AutomaticSize.Y,
+	SizeConstraint = Enum.SizeConstraint.RelativeYY,
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	ScaleType = Enum.ScaleType.Fit
+})
+
+-- SetRule(".scrubber", {
+
+-- })
+
+SetRule(".scrubber-triangle", {
+	Size = UDim2.fromOffset(8, 8),
+	BackgroundTransparency = 1,
+	ResampleMode = Enum.ResamplerMode.Pixelated,
+	Interactable = false,
+})
+
+SetRule(".scrubber-button", {
+	-- Size = UDim2.fromOffset(8, 8),
+	BackgroundTransparency = 1,
+	Interactable = false,
+})
+
+SetRule(".scrubber-line", {
+	Interactable = false,
+	BackgroundColor3 = "$TextColor",
+	Size = UDim2.new(0, 2, 0, 0),
+	BackgroundTransparency = 0,
+	BorderSizePixel = 0,
+})
+
+SetRule(".scrubber-list", {
+	["::UIPadding"] = {
+		PaddingLeft = UDim.new(0, 2),
+		PaddingRight = UDim.new(0, 2),
+		PaddingTop = UDim.new(0, 2),
+		PaddingBottom = UDim.new(0, 2),
+	},
+	["::UIStroke"] = {Transparency = 1},
+	["::UIListLayout"] = {
+		FillDirection = Enum.FillDirection.Vertical,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		-- VerticalFlex = Enum.UIFlexAlignment.SpaceEvenly,
+		-- Wraps = true,
+	},
+	-- AutomaticSize = Enum.AutomaticSize.X,
+	Size = UDim2.new(0, 1, 1, 0),
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(0.5, 0),
+	Transition = TweenInfo.new(0.1),
+	BackgroundColor3 = "$ButtonHover",
+	AutoButtonColor = false
+})
+
+SetRule(".scrubber-list:Hover", {
+	BackgroundTransparency = 0.25
+})
+
+SetRule(".scrubber-list:Press", {
+	BackgroundTransparency = 1
+})
+
+SetRule(".keyframe-container", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Interactable = false,
+})
+
+SetRule(".keyframe-counter", {
+	["::UIPadding"] = {
+		PaddingLeft = "$Padding",
+		PaddingRight = "$Padding",
+		PaddingTop = "$Padding",
+		PaddingBottom = "$Padding",
+	},
+	["::UICorner"] = {
+		CornerRadius = "$CornerRadius"
+	},
+	["::UIStroke"] = {
+		Color = "$ButtonStrokeColor",
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	},
+	["::UISizeConstraint"] = {
+		MinSize = Vector2.new(0, 20)
+	},
+
+	-- Only grow in height. Growing in width lets a long label push the button past its
+	-- container's padding instead of truncating.
+	AutomaticSize = Enum.AutomaticSize.Y,
+	Size = UDim2.new(1, 0, 0, 20),
+	BackgroundTransparency = 0,
+	FontFace = "$FontFace",
+	TextSize = "$FontSize",
+	TextTruncate = Enum.TextTruncate.AtEnd,
+	BackgroundColor3 = "$ButtonColor",
+	TextColor3 = "$TextColor"
+})
+
+SetRule(".bold", {
+	FontFace = "$FontFaceBold"
+})
+
+SetRule(".center", {
+	TextXAlignment = Enum.TextXAlignment.Center
 })
 
 -- SetRule(".font-roboto-mono", {

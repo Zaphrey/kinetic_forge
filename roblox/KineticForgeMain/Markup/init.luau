@@ -25,7 +25,8 @@ const functions: { [string]: Types.InjectableFunction } = {
 }
 
 local markup = [[
-<scrollingframe id="main-container" styles="[main-container, container, list-vertical]">
+<frame id="scrubber-tracker" height="100%" width="100%" styles="[clear]" zindex="10"/>
+<scrollingframe id="main-container" styles="[main-container, container, list-vertical-main]">
 	<frame styles="[container, list-vertical, fill-x, layer]">
 		<textlabel styles="[container, layer]">
 			Automatically generate a skeleton for any rigid body assembly
@@ -36,15 +37,16 @@ local markup = [[
 		<textbutton id="generate-skeleton-button" styles="[disabled]">
 			Generate Skeleton
 		</textbutton>
-		<textbutton id="reset-pose-button" styles="[disabled, flex]">
-			Reset Pose
-		</textbutton>
 	</frame>
-	<frame styles="divider"/>
+	
+	
+	<imagelabel styles="divider" image="rbxassetid://103182112884426"/>
+
+
 	<frame styles="[container, fill-x, list-vertical, layer]">
-		<textlabel id="status" styles="[container, layer]">
-			Not connected; connect to import Blender animations
-		</textlabel>
+		<icon-textlabel id="status" styles="[container, layer]">
+			:server-closed-sharp: Not connected; connect to import Blender animations
+		</icon-textlabel>
 		<frame styles="[container-no-padding-stroke, fill-x, list-horizontal, layer]"> 
 			<textbutton id="connect" styles="[flex-box-grow]">
 				Connect to Server
@@ -59,7 +61,7 @@ local markup = [[
 			</frame>
 		</frame>
 		<frame id="connected-content" styles="[container-no-padding-stroke, clear, list-vertical, fill-x, hidden]">
-			<frame styles="divider"/>
+			<imagelabel styles="divider" image="rbxassetid://103182112884426"/>
 			<textbutton id="sync-keyframes" styles="[]">
 				Sync Keyframes
 			</textbutton>
@@ -82,62 +84,109 @@ local markup = [[
 				</frame>
 			</frame>
 			<frame id="animation-interface", styles="[container-no-padding-stroke, clear, list-vertical, fill-x, hidden]">
-				<frame styles="divider"/>
-				<frame id="keyframe-warnings" styles="[list-vertical, clear, automatic-size-y, fill-x]">
-				</frame>
+				<imagelabel styles="divider" image="rbxassetid://103182112884426"/>
+				<frame styles="[container, scroll-container]">
+					<scrollingframe styles="[clear, fit-scroll]">
+						<frame id="keyframe-warnings"/>
+					</scrollingframe>
+				</frame>			
 				<textbutton id="apply-keyframes" styles="[]">
 					Apply Keyframes
 				</textbutton>
 			</frame>
 		</frame>
 	</frame>
-	<frame styles="divider"/>
+
+
+	<imagelabel styles="divider" image="rbxassetid://103182112884426"/>
+
+
 	<frame id="animation-section" styles="[container, fill-x, list-vertical, layer]">
 		<textlabel id="preview-status" styles="[container, layer]">
 			Animations
 		</textlabel>
-		<frame styles="divider"/>
-		<frame id="animation-selectors" styles="[list-vertical, fill-x, clear]">
-			<textbutton styles="[left-justify]">
-				Animation
-			</textbutton>
-			<textbutton styles="[left-justify]">
-				Animation
-			</textbutton>
-			<textbutton styles="[left-justify]">
-				Animation
-			</textbutton>
-			<textbutton styles="[left-justify]">
-				Animation
-			</textbutton>
-		</frame>
-	</frame>
-	<frame styles="divider"/>
-	<frame id="upload-section" styles="[container, fill-x, list-vertical, layer, disabled]">
-		<textlabel id="preview-status" styles="[container, layer]">
-			Preview an animation to upload
-		</textlabel>
-		<frame styles="[list-vertical, fill-x, clear, container]">
-			<frame styles="[list-horizontal, fill-x, clear, timeline-container]">
-				<frame styles="[flex, timeline-bar, clear]">
-					<frame id="scrubber" styles="timeline-scroller"/>
+		<imagelabel styles="divider" image="rbxassetid://103182112884426"/>
+		<frame styles="[container, scroll-container]">
+			<scrollingframe styles="[clear, fit-scroll]">
+				<frame id="animation-selectors">
+					<textbutton styles="[left-justify]">
+						Animation
+					</textbutton>
+					<textbutton styles="[left-justify]">
+						Animation
+					</textbutton>
+					<textbutton styles="[left-justify]">
+						Animation
+					</textbutton>
+					<textbutton styles="[left-justify]">
+						Animation
+					</textbutton>
 				</frame>
+			</scrollingframe>
+		</frame>	
+	</frame>
+
+
+	<imagelabel styles="divider" image="rbxassetid://103182112884426"/>
+
+
+	<frame id="upload-section" styles="[container, fill-x, list-vertical, layer, automatic-size-, disabled]">
+		<icon-textlabel id="preview-status" styles="[container, layer]">
+			:input-cursor-sharp: Preview an animation to upload
+		</icon-textlabel>
+		<frame styles="[list-horizontal, fill-x, clear, container]">
+			<frame styles="[list-horizontal-no-padding, flex-shrink, limit-flex, clear]" width="56px">
+				<icon-textbutton id="anim-loop" styles="[flex]">
+					:repeat-sharp:
+				</icon-textbutton>
+				<icon-textbutton id="anim-stop" styles="[flex]">
+					:stop-sharp:
+				</icon-textbutton>
 			</frame>
-			<frame styles="[list-horizontal, fill-x, clear]">
-				<textbutton id="play-backward" styles="[flex]">
-					Play Backward
-				</textbutton>
-				<textbutton id="pause" styles="[flex]">
-					Pause
-				</textbutton>
-				<textbutton id="play-forward" styles="[flex]">
-					Play Forward
-				</textbutton>
+			<frame styles="[list-horizontal-no-padding, flex-grow, limit-flex, clear]">
+				<icon-textbutton id="anim-step-backwards" styles="[flex]">
+					:step-backward-sharp:
+				</icon-textbutton>
+				<icon-textbutton id="anim-play-backwards" styles="[flex]">
+					:rewind-sharp:
+				</icon-textbutton>
+				<icon-textbutton id="anim-start-pause" styles="[flex]">
+					:play-sharp:
+				</icon-textbutton>
+				<icon-textbutton id="anim-play-forwards" styles="[flex]">
+					:play-sharp:
+				</icon-textbutton>
+				<icon-textbutton id="anim-step-forwards" styles="[flex]">
+					:step-forward-sharp:
+				</icon-textbutton>
+			</frame>
+			<frame styles="[list-horizontal-no-padding, fit-content, clear]">
+				<icon-textlabel id="keyframe-counter" styles="[fit-content, keyframe-counter]">
+					:keyframes-sharp: <textbox id="frame-box" styles="[bold]">100</textbox><b>|<textlabel id="frame-total", styles="[bold]">100</textlabel></b> 
+				</icon-textlabel>
 			</frame>
 		</frame>
-		<textbutton id="upload-button" styles="[]">
-			Upload Animation
-		</textbutton>
+		<frame id="scrubber-container" styles="[container-no-padding]" height="50px" width="100%">
+			<frame id="keyframe-density" styles="[container-no-padding, keyframe-container]" height="100%-20px" width="100%-20px">
+				 
+			</frame> 
+			<textbutton id="scrubber" styles="[scrubber-list]" width="20px" height="100%" zindex="3"> 
+				<icon-imagelabel icon="triangle-sharp-upsidedown" styles="[scrubber-triangle]" zindex="4"/>
+				<frame styles="[scrubber-line, flex-grow]" zindex="4"/>
+				<icon-imagelabel icon="triangle-sharp-fill" styles="[scrubber-triangle]" zindex="4"/>
+			</textbutton>
+			<textbutton id="scrubber-button" backgroundtransparency="1" height="100%" width="100%" zindex=4/>
+		</frame>
+		<imagelabel styles="divider" image="rbxassetid://103182112884426"/>
+		<frame id="" styles="[list-horizontal, fill-x, clear]">
+			<textbox id="anim-name-box" styles="[fill-x, container, layer, flex]" placeholdertext="Animation Name" text=""/>
+			<icon-textbutton id="upload-button" styles="[min-size]">
+				:upload-sharp: Upload Animation
+			</icon-textbutton>
+		</frame>
+		<icon-textlabel id="overwrite-disclaimer" styles="[container, textlabel, hidden]" tint="#F58A07">
+			:triangle-alert-sharp: <b>An animation already exists under this name and will be overwritten.</b>
+		</icon-textlabel> 
 	</frame>
 </scrollingframe>
 ]]

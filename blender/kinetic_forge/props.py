@@ -40,11 +40,21 @@ class KineticForgeSettings(bpy.types.PropertyGroup):
     friction: bpy.props.FloatProperty(name="Friction", default=0.5, min=0, soft_max=1)
     bounciness: bpy.props.FloatProperty(name="Bounciness", default=0, min=0, soft_max=1)
     seed_count: bpy.props.IntProperty(name="Cells", default=10, min=2, soft_max=100)
+    split_concave: bpy.props.BoolProperty(
+        name="Split Concave Pieces",
+        description="Cut L- and T-shaped pieces at their inside corners until they're convex, since their collision hulls fill in the notch and blow the simulation up",
+        default=True,
+    )
     break_threshold: bpy.props.FloatProperty(name="Breaking Threshold", default=0.1, min=0, soft_max=1)
     break_randomness: bpy.props.FloatProperty(
         name="Breaking Randomness",
         description="How much each constraint's breaking threshold can vary from the base value",
         default=0, min=0, max=1, subtype="FACTOR",
+    )
+    load_factor: bpy.props.FloatProperty(
+        name="Load Factor",
+        description="How much extra strength bonds get for carrying the weight of the pieces above them",
+        default=0.01, min=0, soft_max=1,
     )
     break_seed: bpy.props.IntProperty(
         name="Breaking Seed",
@@ -56,6 +66,13 @@ class KineticForgeSettings(bpy.types.PropertyGroup):
     body_mass: bpy.props.FloatProperty(name="Rigid Body Mass", default=1, min=0, soft_max=10)
     connect_touching: bpy.props.BoolProperty(name="Connect Touching Objects", default=True)
     use_breaking: bpy.props.BoolProperty(name="Use Breaking", default=True)
+    start_deactivated: bpy.props.BoolProperty(
+        name="Start Deactivated",
+        description="Pieces hold still until something hits them, so the structure can't pull itself apart before then",
+        default=False,
+    )
+
+    use_body_type: bpy.props.BoolProperty(name="Body Type", default=True)
     body_type: bpy.props.EnumProperty(
         name="Body Type",
         items=[
@@ -64,6 +81,8 @@ class KineticForgeSettings(bpy.types.PropertyGroup):
         ],
         default="ACTIVE",
     )
+
+    use_collision_shape: bpy.props.BoolProperty(name="Collision Shape", default=True)
     collision_shape: bpy.props.EnumProperty(
         name="Collision Shape",
         items=[
@@ -78,6 +97,8 @@ class KineticForgeSettings(bpy.types.PropertyGroup):
         ],
         default="CONVEX_HULL",
     )
+
+    use_constraint_type: bpy.props.BoolProperty(name="Constraint Type", default=True)
     constraint_type: bpy.props.EnumProperty(
         name="Constraint Type",
         items=[
@@ -90,6 +111,13 @@ class KineticForgeSettings(bpy.types.PropertyGroup):
             ("GENERIC_SPRING", "Generic Spring", "Like Generic, with springs"),
         ],
         default="FIXED",
+    )
+
+    reduce_tolerance: bpy.props.FloatProperty(
+        name="Reduction Tolerance",
+        description="How far a removed keyframe's value may be from the line between the keyframes kept either side of it. "
+                    "In metres for location and radians for rotation. Higher removes more keyframes",
+        default=0.05, min=0, soft_max=0.5, precision=3, step=1,
     )
 
     # keyframes: bpy.props.StringProperty(name="Keyframes", default=True)

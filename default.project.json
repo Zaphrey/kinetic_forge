@@ -17,7 +17,7 @@
       "App": { "$path": "roblox/KineticForgeMain/App.luau" },
       "KeyframeData": { "$path": "roblox/KineticForgeMain/KeyframeData.luau" },
       "SequencePlayer": { "$path": "roblox/KineticForgeMain/SequencePlayer.luau" },
-      "Skeleton": { "$path": "roblox/KineticForgeMain/Skeleton.luau" },
+      "FitScroll": { "$path": "roblox/KineticForgeMain/FitScroll.luau" },      "Skeleton": { "$path": "roblox/KineticForgeMain/Skeleton.luau" },
       "Types": { "$path": "roblox/KineticForgeMain/Types.luau" },
       "Trove": { "$path": "roblox/KineticForgeMain/Trove.luau" },
       "Markup": { "$path": "roblox/KineticForgeMain/Markup" },

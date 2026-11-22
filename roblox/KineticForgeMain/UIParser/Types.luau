@@ -11,7 +11,12 @@ export type Node = {
 	element: GuiObject?,
 	order: number?,
 	level: number?,
-	connections: { [string]: RBXScriptConnection }
+	connections: { [string]: RBXScriptConnection },
+	-- Set by custom elements; runs at the end of rendering, once attributes, styles and text are applied
+	render: ((node: Node, object: GuiObject, document: Document?) -> ())?,
+	-- Child elements sit inline in the text, at the point they're written (icon-textlabel and
+	-- icon-textbutton). The parser leaves a marker in textBlob where each one goes
+	inlineChildren: boolean?,
 }
 
 export type TokenType = "TagOpen" | "TagClose" | "TagSelfClose" | "Text" | "Comment" | "EOF"
@@ -34,9 +39,12 @@ export type Document = {
 	Nodes: { [string]: Node },
 	Pointers: Pointers,
 	NodeCount: number,
-	Functions: { 
-		[string]: (...any) -> ...any	
-	}
+	Functions: {
+		[string]: (...any) -> ...any
+	},
+	-- The sheet linked to the rendered page, if any. Attributes like width and height add
+	-- per-element rules to it so they win over class styles
+	StyleSheet: StyleSheet?,
 }
 
 export type NodeData = {

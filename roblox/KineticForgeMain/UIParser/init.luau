@@ -198,7 +198,8 @@ function Parser.Tokenize(source: string)
 		end
 		
 		if character == "<" then
-			local _, closeTagEnd, closeTag = source:find("^</([%w]-)%s*>", i)
+			-- Tag names may contain hyphens, for custom elements like icon-textlabel
+			local _, closeTagEnd, closeTag = source:find("^</([%w%-]-)%s*>", i)
 			
 			if closeTagEnd and closeTag then
 				table.insert(tokens, { 
@@ -211,7 +212,7 @@ function Parser.Tokenize(source: string)
 				continue
 			end
 			
-			local selfTag, selfAttrs, selfEnd = source:match("^<([%w]+)%s*([^>]-)/>()", i)
+			local selfTag, selfAttrs, selfEnd = source:match("^<([%w%-]+)%s*([^>]-)/>()", i)
 			
 			if selfTag and selfEnd then
 				table.insert(tokens, {
@@ -225,7 +226,7 @@ function Parser.Tokenize(source: string)
 				continue
 			end
 			
-			local openTag, openAttrs, openEnd = source:match("^<([%w]+)%s*([^>]-)>()", i)
+			local openTag, openAttrs, openEnd = source:match("^<([%w%-]+)%s*([^>]-)>()", i)
 
 			if openTag and openEnd then
 				table.insert(tokens, {
@@ -286,6 +287,17 @@ function Parser.AssignNodePointers(node: Types.Node, pointers: Types.Pointers)
 	end
 end
 
+-- Places a child element inline in its parent's text (see Node.inlineChildren). It fits its content
+-- unless it's given a width: styles like .textbox fill their parent's width, which in a row that
+-- sizes itself to its content keeps pushing the row wider
+local function MakeInline(node: Types.Node, parent: Types.Node)
+	table.insert(parent.textBlob, Shared.InlineMarker(node.uniqueId))
+
+	if node.attributes["width"] == nil then
+		node.attributes["width"] = "auto"
+	end
+end
+
 function Parser.ParseTokens(tokens: { Types.Token }, pointers: Types.Pointers): ( { [string]: Types.Node }, number )
 	local root: { string } = {}
 	
@@ -325,12 +337,26 @@ function Parser.ParseTokens(tokens: { Types.Token }, pointers: Types.Pointers): 
 			order += 1
 
 			Parser.AssignNodePointers(node, pointers)
-			
+
+			if parent and parent.inlineChildren then
+				MakeInline(node, parent)
+			end
+
 			table.insert(stack:peek().children, node.uniqueId)
 			nodes[node.uniqueId] = node
 			nodeCount += 1
 
 		elseif token.type == "TagOpen" and token.tag and token.attributes then
+			-- In inline text, rich text tags are kept as text one tag at a time, rather than read
+			-- to the closing tag in one go, so elements inside them still become inline children.
+			-- IconText carries the open tags across the pieces
+			if RichTextTags[token.tag] and parent and parent.inlineChildren then
+				table.insert(parent.textBlob,
+					if token.attributes:match("%S") then `<{token.tag} {token.attributes}>` else `<{token.tag}>`)
+				cursor += 1
+				continue
+			end
+
 			if RichTextTags[token.tag] then
 				const rawText, nextCursor = Parser.ReconstructRichText(tokens, cursor, token.tag)
 
@@ -364,9 +390,20 @@ function Parser.ParseTokens(tokens: { Types.Token }, pointers: Types.Pointers): 
 			nodeCount += 1
 
 			Parser.AssignNodePointers(node, pointers)
-			
+
+			if parent and parent.inlineChildren then
+				MakeInline(node, parent)
+			end
+
 			stack:push({ node = node, children = node.childIds })
 		elseif token.type == "TagClose" then
+			-- The closing half of a rich text tag kept as inline text (see TagOpen above)
+			if token.tag and RichTextTags[token.tag] and parent and parent.inlineChildren then
+				table.insert(parent.textBlob, `</{token.tag}>`)
+				cursor += 1
+				continue
+			end
+
 			if not parent or parent.tag ~= token.tag then
 				error(`Mismatched closing tag: expected </{parent and parent.tag}>, got </{token.tag}>`)
 			end
@@ -422,19 +459,48 @@ function Parser.CreateDocumentNode(nodeData: Types.NodeData, document: Types.Doc
 		end		
 	end
 	
+	const attributes: { [string]: any } = nodeData.attributes or {}
+
 	const node: Types.Node = {
-		uniqueId = Shared.GenerateRandomChars(5, document), 
+		uniqueId = Shared.GenerateRandomChars(5, document),
 		tag = nodeData.tag,
 		classname = Shared.TagInstanceMap[nodeData.tag],
-		attributes = nodeData.attributes or {},
-		eventHandlers = eventHandlers, 
+		attributes = attributes,
+		eventHandlers = eventHandlers,
 		childIds = nodeData.childIds or {},
-		innerText = nodeData.innerText or "", 
+		innerText = nodeData.innerText or "",
 		textBlob = {},
-		parentId = nil, 
+		parentId = nil,
 		connections = {},
 	}
-	
+
+	-- Custom elements (icon-textlabel, h1, ...) are built by their TagHandler, the same way the
+	-- markup parser does, so they get the handler's class, render step and inline layout. The
+	-- handler only sees the tag; the styles it adds go before the ones given here, as in markup
+	const handler = if Shared.TagInstanceMap[nodeData.tag] then nil else TagHandlers[({ nodeData.tag:gsub("[^%a]+", "") })[1]]
+
+	if handler then
+		const custom = (handler :: any)({ tag = nodeData.tag, attributes = "" }, document) :: Types.Node
+
+		node.classname = custom.classname
+		node.render = custom.render
+		node.inlineChildren = custom.inlineChildren
+
+		const addedStyles = custom.attributes.styles
+		if addedStyles then
+			const combined: { string } = if typeof(addedStyles) == "table" then table.clone(addedStyles) else { addedStyles }
+			const ownStyles = attributes.styles
+
+			if typeof(ownStyles) == "table" then
+				table.move(ownStyles, 1, #ownStyles, #combined + 1, combined)
+			elseif typeof(ownStyles) == "string" then
+				table.insert(combined, ownStyles)
+			end
+
+			attributes.styles = combined
+		end
+	end
+
 	-- Register it with the document here, as InsertAt skips nodes that are already registered
 	Parser.AssignNodePointers(node, document.Pointers)
 	document.Nodes[node.uniqueId] = node
@@ -443,7 +509,131 @@ function Parser.CreateDocumentNode(nodeData: Types.NodeData, document: Types.Doc
 	return node
 end
 
-function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObject 
+-- A width or height attribute: { size = UDim } for a fixed size, or { auto = true } for "auto"
+type Dimension = { size: UDim?, auto: boolean }
+
+-- Reads a width/height value: 120 or "120px" (pixels), "50%" (of the parent), "50% + 10px" /
+-- "50%-10" (both), or "auto" (sizes to its content on that axis)
+local function ParseDimension(value: any, attribute: string): Dimension?
+	if value == nil then
+		return nil
+	end
+
+	if typeof(value) == "number" then
+		return { size = UDim.new(0, value), auto = false }
+	end
+
+	if typeof(value) ~= "string" then
+		error(`Invalid {attribute}: {value}`)
+	end
+
+	const text = (value:lower():gsub("%s+", ""))
+
+	if text == "auto" then
+		return { auto = true }
+	end
+
+	const scale, sign, offset = text:match("^(%-?[%d%.]+)%%([%+%-])([%d%.]+)p?x?$")
+	if scale then
+		const signedOffset = (tonumber(offset) :: number) * (if sign == "-" then -1 else 1)
+		return { size = UDim.new((tonumber(scale) :: number) / 100, signedOffset), auto = false }
+	end
+
+	const percent = text:match("^(%-?[%d%.]+)%%$")
+	if percent then
+		return { size = UDim.new((tonumber(percent) :: number) / 100, 0), auto = false }
+	end
+
+	const pixels = text:match("^(%-?[%d%.]+)p?x?$")
+	if pixels then
+		return { size = UDim.new(0, tonumber(pixels) :: number), auto = false }
+	end
+
+	error(`Invalid {attribute}: "{value}". Use a number of pixels, "50%", "50% + 10px" or "auto"`)
+end
+
+-- The value the element shows, which is the style rule's when one sets it
+local function Styled(object: GuiObject, property: string): any
+	const ok, value = pcall(object.GetStyled, object, property)
+
+	return if ok and value ~= nil then value else (object :: any)[property]
+end
+
+-- Applies the width and height attributes. A class style's Size beats one set on the element
+-- directly, so when the page has a linked sheet they go in a rule of their own that targets just
+-- this element and outranks the class rules. An axis that isn't given keeps its styled size
+local function ApplySizeAttributes(node: Types.Node, object: GuiObject, document: Types.Document?)
+	const width = ParseDimension(node.attributes["width"], "width")
+	const height = ParseDimension(node.attributes["height"], "height")
+
+	if not width and not height then
+		return
+	end
+
+	local function resolve(): (UDim2, Enum.AutomaticSize)
+		const baseSize = Styled(object, "Size") :: UDim2
+		const baseAuto = Styled(object, "AutomaticSize") :: Enum.AutomaticSize
+
+		local x, y = baseSize.X, baseSize.Y
+		local autoX = baseAuto == Enum.AutomaticSize.X or baseAuto == Enum.AutomaticSize.XY
+		local autoY = baseAuto == Enum.AutomaticSize.Y or baseAuto == Enum.AutomaticSize.XY
+
+		-- "auto" starts from zero and grows to fit. A fixed size turns auto-sizing off on that
+		-- axis, otherwise the element would still grow past it
+		if width then
+			x = if width.auto then UDim.new(0, 0) else width.size :: UDim
+			autoX = width.auto
+		end
+
+		if height then
+			y = if height.auto then UDim.new(0, 0) else height.size :: UDim
+			autoY = height.auto
+		end
+
+		const automaticSize = if autoX and autoY then Enum.AutomaticSize.XY
+			elseif autoX then Enum.AutomaticSize.X
+			elseif autoY then Enum.AutomaticSize.Y
+			else Enum.AutomaticSize.None
+
+		return UDim2.new(x, y), automaticSize
+	end
+
+	const sheet = document and document.StyleSheet
+
+	if not sheet then
+		const size, automaticSize = resolve()
+		object.Size = size
+		object.AutomaticSize = automaticSize
+		return
+	end
+
+	-- Deferred so the element is in the page and its class styles have applied, which is where an
+	-- axis that wasn't given takes its size from
+	task.defer(function()
+		if node.element ~= object or not object.Parent then
+			return
+		end
+
+		const size, automaticSize = resolve()
+
+		const rule = Instance.new("StyleRule")
+		rule.Name = `size_{node.uniqueId}`
+		rule.Selector = `.rbmluniqueelement_{node.uniqueId}`
+		-- Above every class rule, so the attributes always win
+		rule.Priority = 1000
+		rule:SetProperty("Size", size)
+		rule:SetProperty("AutomaticSize", automaticSize)
+		rule.Parent = sheet
+
+		-- Not in node.connections: the parser disconnects those before destroying the element,
+		-- and this has to run when it's destroyed
+		object.Destroying:Once(function()
+			rule:Destroy()
+		end)
+	end)
+end
+
+function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObject
 	-- Stays nil if no prefab matches; checked below
 	local object: GuiObject?
 
@@ -487,7 +677,8 @@ function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObje
 	--Pull up properties for the object classname and apply any inline attributes to the object if applicable
 	for _, property in Shared.ReflectionServiceCache[node.classname].properties do
 		local propertyName = property.Name:lower()
-		if not propertyName:match("%((.-)%)") and node.attributes[propertyName] and property.Permits.Write then
+		-- ~= nil rather than truthy, so attributes set to false (e.g. texteditable=false) apply too
+		if not propertyName:match("%((.-)%)") and node.attributes[propertyName] ~= nil and property.Permits.Write then
 			if propertyName == "styles" or propertyName == "classes" then
 				continue
 			end
@@ -578,8 +769,11 @@ function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObje
 	end
 	
 	if object:IsA("TextLabel") or object:IsA("TextButton") then
+		-- Inline text keeps its own spacing: its pieces are split at tags and child elements, so a
+		-- space between them would add gaps that aren't in the markup
+		const separator = if node.inlineChildren then "" else " "
 		const text: string? = if #node.textBlob > 0
-			then (table.concat(node.textBlob, " "):match("^%s*(.-)%s*$") or ""):gsub("\t+", "") :: string
+			then (table.concat(node.textBlob, separator):match("^%s*(.-)%s*$") or ""):gsub("\t+", "") :: string
 			elseif node.innerText then node.innerText:match("^%s*(.-)%s*$") :: string
 			else nil
 
@@ -591,14 +785,37 @@ function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObje
 				(object :: TextButton).Text = text
 			end
 		end
+	elseif object:IsA("TextBox") then
+		-- Only when something is written between the tags, so an empty <textbox></textbox> keeps
+		-- the text it was given through its text attribute
+		if #node.textBlob > 0 then
+			const text = (table.concat(node.textBlob, " "):match("^%s*(.-)%s*$") or ""):gsub("\t+", "")
+			const textBox = object :: TextBox
+
+			-- Rich text tags need RichText to show as formatting rather than as written. Roblox
+			-- still shows them raw while the box is focused
+			if text:find("<%a") then
+				textBox.RichText = true
+			end
+
+			textBox.Text = text
+		end
 	elseif object:IsA("ScrollingFrame") then
 		--node.connections[""]
 	end
 	
 	CollectionService:AddTag(object, `rbmluniqueelement_{node.uniqueId}`)
+	-- After the unique tag, which the size rule selects on
+	ApplySizeAttributes(node, object, document)
 	node.element = object
 	
 	CollectionService:AddTag(object, node.tag)
+
+	-- Custom elements (see TagHandler) can finish building their element here, once attributes,
+	-- styles and text are on it
+	if node.render then
+		node.render(node, object, document)
+	end
 
 	return object
 end
@@ -866,7 +1083,7 @@ function Parser.Render(document: Types.Document): Page
 			if typeof(object) == "table" then
 				newObject.parentId = object.uniqueId
 
-				if #object.childIds > 0 and object.childIds[#object.childIds] then
+				if object.childIds and #object.childIds > 0 and object.childIds[#object.childIds] then
 					local firstChild = document.Nodes[object.childIds[#object.childIds]]
 					Parser.InsertAt(firstChild, newObject, 1, document, object.uniqueId)
 				else

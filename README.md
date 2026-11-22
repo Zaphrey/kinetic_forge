@@ -68,6 +68,19 @@ Both buttons move the timeline back to the start frame, since changing rigid bod
 
 ## Uploading the pieces to Roblox
 
+There are two ways to get the fractured pieces into Studio. Both give the same result in Kinetic Forge:
+
+- **[With the Roblox Blender plugin](#installing-the-roblox-plugin):** uploads straight from Blender to your inventory as a package.
+- **[As an FBX file](#exporting-an-fbx-and-importing-it-in-studio):** exported from Blender and brought in with Studio's 3D Importer. Nothing extra to install.
+
+Whichever you use, the pieces in Studio must:
+
+- **Keep their Blender names.** Keyframes are matched to parts by name.
+- **Sit directly inside one Model**, not in nested models or folders. **Generate Skeleton** only rigs a model's direct children.
+- **Be exported on the simulation's first frame.** Kinetic Forge treats each piece's first-frame position as its starting pose.
+
+You don't need to change the pieces' origins or pivots. **Generate Skeleton** resets each part's pivot to its centre, and the keyframe export moves each piece's centre. The model's own pivot is left where it is.
+
 Roblox's official [Blender plugin](https://github.com/Roblox/roblox-blender-plugin) uploads meshes from Blender straight to your Roblox inventory, so you don't have to export and import files by hand.
 
 ### Installing the Roblox plugin
@@ -97,3 +110,61 @@ You only need to do this once.
 4. In Roblox Studio, open **Toolbox > Inventory > My Packages**. The list isn't sorted, so search for the collection's name, then insert it.
 
 The upload arrives as a package. To pull in later re-uploads automatically, select its `PackageLink` in Studio and turn on **AutoUpdate**. Updates overwrite any changes you made to it in Studio. Blender remembers which asset to update in the collection's **Roblox Package ID** custom property. Delete that property to upload as a new asset instead.
+
+### Exporting an FBX and importing it in Studio
+
+#### Exporting from Blender
+
+1. **Go to the first frame of the simulation.**
+2. In the Outliner, click the collection that holds the pieces to make it the active collection. Its name starts with `kinetic_forge`. Then select the pieces.
+3. Open **File > Export > FBX (.fbx)** and use these settings:
+
+   | Section | Setting | Value |
+   |---|---|---|
+   | (top) | Path Mode | Auto |
+   | | Batch Mode | Off |
+   | Include | Limit to | **Selected Objects** and **Active Collection** ticked, **Visible Objects** unticked |
+   | | Object Types | **Mesh** and **Other** |
+   | | Custom Properties | Unticked |
+   | Transform | Scale | 0.01 |
+   | | Apply Scalings | All Local |
+   | | Forward | -Z Forward |
+   | | Up | Y Up |
+   | | Apply Unit | Ticked |
+   | | Use Space Transform | Ticked |
+   | | Apply Transform | Ticked |
+   | Geometry, Armature | (all) | Defaults |
+   | Animation | (checkbox) | **Unticked.** Kinetic Forge sends the motion separately. |
+
+4. Click **Export FBX**.
+
+To reuse these settings, save them with the **+** next to **Operator Presets** at the top of the export window.
+
+#### Importing in Studio
+
+1. Open the 3D Importer (**File > Import 3D**) and pick the `.fbx`.
+2. Use these settings:
+
+   | Section | Setting | Value |
+   |---|---|---|
+   | File General | Import Only as a Model | Ticked |
+   | | Upload to Roblox | Ticked |
+   | | Import as Package | Unticked |
+   | | Add to Workspace | Ticked |
+   | | Insert Using Scene Position | Unticked |
+   | | Keep Zero Influence Bones | Unticked |
+   | | Set Pivot to Scene Origin | Ticked |
+   | | Anchored | Unticked |
+   | | Uses Cages | Unticked |
+   | File Transform | World Forward | Front |
+   | | World Up | Top |
+   | File Geometry | Scale Unit | Stud |
+   | | Scale Factor | 1 |
+
+3. Click **Import**, then check that the pieces sit directly inside the imported model.
+
+**Anchored**, **Insert Using Scene Position** and **Set Pivot to Scene Origin** don't affect the animation:
+
+- **Generate Skeleton** anchors only its root part.
+- The pieces' layout relative to each other is what matters, not where the model is placed.
+- Part pivots are reset when the skeleton is generated, and the model's pivot is kept.

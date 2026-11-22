@@ -40,7 +40,7 @@ const function Start()
     const fresh = Instance.new("Folder")
     for _, child in script:GetChildren() do 
         child:Clone().Parent = fresh
-    end
+    end 
 
     -- The copies aren't paths the type checker can follow, so their types are given here
     const newTrove = (require :: any)(fresh:FindFirstChild("Trove")).new()
@@ -107,3 +107,4 @@ Start()
 
 -- Only on the first start, so reloads don't hide or show the widget
 WIDGET.Enabled = true
+ 

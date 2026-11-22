@@ -51,7 +51,7 @@ const function FattenAABB(box: AABB, margin: number): AABB
     }
 end
 
-const function ContainsAABB(outer: AABB, inner: AABB): boolean
+const function ContainsAABB(outer: AABB, inner: AABB): boolean 
     const oLo, oHi = outer.lowerBound, outer.upperBound
     const iLo, iHi = inner.lowerBound, inner.upperBound
 

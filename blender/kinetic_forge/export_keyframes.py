@@ -3,7 +3,7 @@ import math
 # from export_keyframes import keyframes_to_json
 import bpy
 from bpy_extras import anim_utils
-from mathutils import Euler
+from mathutils import Euler, Vector
 
 # Must match the multipliers in Roblox's KeyframeData
 POSITION_SCALE = 10000
@@ -35,6 +35,8 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
     Store keyframe data as:
     {
         fps: number,
+        collection: string # The top-level collections the objects are in, comma separated
+        count: number # How many objects there are
         objects: { string } # An array of required object names
         frames: {
             # Create a map of frames
@@ -50,14 +52,19 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
     names = {}
     collections = set()
 
+    # Report each mesh's top-level collection, not the part collection it sits in, so nesting
+    # never reaches the export. RigidBodyWorld isn't a child of the scene collection, so it's skipped
+    top_level = list(scene.collection.children)
+
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+
     # Every animated mesh in the scene, so the export doesn't depend on what's selected
     for obj in scene.objects:
         f_curves = keyframe_channels(obj)
 
         if not names.get(obj.name) and obj.type == 'MESH' and any(keyframe_channels(obj)):
             names[obj.name] = len(names) + 1
-            if obj.users_collection != "RigidBodyWorld":
-                collections.update(obj.users_collection)
+            collections.update(c for c in top_level if obj.name in c.all_objects)
 
         if not f_curves:
             continue
@@ -73,9 +80,22 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
             for frame in frames:
                 obj_data[frame][f_curve.array_index + offset] = f_curve.evaluate(frame)
 
+        # Roblox places a MeshPart at the centre of its mesh's bounding box, not at the Blender
+        # object's origin (which Fracture puts at the centre of mass, for the physics). So the
+        # position sent is where that centre is on each frame: the origin plus the centre's offset
+        # from it, turned with the object. Pieces whose origin is already at the centre get no offset
+        # From the evaluated object, so the bounds are current and include modifiers, like the mesh
+        # Roblox gets
+        bounds = obj.evaluated_get(depsgraph).bound_box
+        center = sum((Vector(corner) for corner in bounds), Vector()) / 8
+        center_offset = Vector((center.x * obj.scale.x, center.y * obj.scale.y, center.z * obj.scale.z))
+
         # Convert Euler angles to quaternions:
         for frame in frames:
-            quaternion = Euler(obj_data[frame][3:6], obj.rotation_mode).to_quaternion()
+            euler = Euler(obj_data[frame][3:6], obj.rotation_mode)
+            obj_data[frame][0:3] = Vector(obj_data[frame][0:3]) + euler.to_matrix() @ center_offset
+
+            quaternion = euler.to_quaternion()
             w_sign = math.copysign(1, quaternion[0])
             # Drop the quaternion's w component, we can rebuild it on the other side of the pipeline
             # with w = math.sqrt(math.max(0, 1 - x*x - y*y - z*z))
@@ -90,6 +110,8 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
     return {
         "fps": render.fps / render.fps_base,
         "collection": ", ".join(sorted(c.name for c in collections)),
+        # The number of keyframed meshes, since objects is keyed by index and Roblox's # can't count it
+        "count": len(names),
         "objects": {v: k for k, v in names.items()},
         # Objects can have different keyframes, so put the frames back in order
         "frames": dict(sorted(data.items())),

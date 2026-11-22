@@ -757,7 +757,7 @@ end
 --         end
 --     end)
 
-function Simulation.InitWindow(Trove: TroveModule.Trove, PAGE: RBXMLParser.Page, _DOCUMENT: Types.Document, items: { string })
+function Simulation.InitWindow(Trove: TroveModule.Trove, PAGE: RBXMLParser.Page, _DOCUMENT: Types.Document, items: { [string]: string })
     const simulationBounds = (PAGE.GetObjectById("sim-bounds") :: Types.Node)
     
     if not simulationBounds.element then
@@ -782,9 +782,16 @@ function Simulation.InitWindow(Trove: TroveModule.Trove, PAGE: RBXMLParser.Page,
     simulationBounds.element.Size = UDim2.fromScale(1, 1)
 
     -- Test for now
-    task.defer(function()
-        while simulationBounds.element.AbsoluteSize.X == 0 do
+    -- Owned by the trove, so cleaning it (a restart, a disconnect, the plugin unloading) cancels
+    -- this even while it's still waiting for the window to have a size
+    Trove:Add(task.defer(function()
+        -- The window has no size while it's closed. Stop if the element is removed meanwhile
+        while simulationBounds.element and simulationBounds.element.AbsoluteSize.X == 0 do
             task.wait()
+        end
+
+        if not simulationBounds.element or not simulationBounds.element.Parent then
+            return
         end
 
         const elements: { TextLabel } = {}
@@ -975,7 +982,7 @@ function Simulation.InitWindow(Trove: TroveModule.Trove, PAGE: RBXMLParser.Page,
             simulation:SetForceDirection("G1", vector.create(math.cos(os.clock()),  math.sin(os.clock())))
             -- simulation:SetForceStrength("G1", (math.noise(2 * os.clock()) / 2 + 1) / 10)
         end)
-    end)
+    end))
 end
 
 return Simulation

@@ -34,7 +34,7 @@ export type RigFit = {
 	rotation: CFrame,
 	scale: number,
 	offset: Vector3, -- where the data's origin landed in the rig
-} 
+}
 
 local KeyframeData = {}
 
@@ -67,20 +67,34 @@ function KeyframeData.ToCFrame(keyframe: Keyframe): CFrame
 		keyframe[2] / POSITION_SCALE,
 		keyframe[3] / POSITION_SCALE
 	)
+
 	local qx, qy, qz = ToRobloxAxes(
 		keyframe[4] / ROTATION_SCALE,
 		keyframe[5] / ROTATION_SCALE,
 		keyframe[6] / ROTATION_SCALE
 	)
+
 	-- The exporter flips the quaternion so w is never negative, so w can be rebuilt
 	-- from the unit length. Rounding can push the sum just over 1, hence the max.
 	local qw = math.sqrt(math.max(0, 1 - qx * qx - qy * qy - qz * qz))
+	-- The magnitude of the vector part is equivalent to math.sin(theta / 2)
+	const s = math.sqrt(qx * qx + qy * qy + qz * qz)
+	-- print(s)
+	-- Check if s is close to zero. If so, then just return the position to avoid NaNs
+	if s < 1e-6 then
+		return CFrame.new(px, py, pz)
+	end
 
-	return CFrame.new(px, py, pz, qx, qy, qz, qw)
+	-- Get the axis and angle. Divide axis by s to undo 
+	-- the scaling that was applied when the quaternion was created.
+	const axis = Vector3.new(qx, qy, qz) / s
+	const angle = 2 * math.atan2(s, qw)
+
+	return (CFrame.new(px, py, pz) * CFrame.fromAxisAngle(axis, angle))--:Orthonormalize()
 end
 
 -- Parses the string pasted from Blender. Errors if it isn't valid JSON.
-function KeyframeData.Decode(raw: { fps: number, collection: { string }, objects: { string }, frames: { any } }): Animation
+function KeyframeData.Decode(raw: { fps: number, collection: string, count: number, objects: { string }, frames: { any } }): Animation
 	-- local raw = HttpService:JSONDecode(json)
 	-- if type(raw) ~= "table" or type(raw.fps) ~= "number" or type(raw.frames) ~= "table" then
 	-- 	error("Keyframe data must be {fps, frames}. Re-export it from Blender.", 2)
@@ -121,55 +135,37 @@ function KeyframeData.Decode(raw: { fps: number, collection: { string }, objects
 		animation.firstFrame = math.min(animation.firstFrame, frame)
 	end
 
-	-- Blender's bake deletes keyframes that don't change anything, so a gap with the same pose on
-	-- both sides means the part was holding still. Fill those frames with that pose. Otherwise the
-	-- Animator interpolates across the gap, which can turn a part that should be still, e.g. one
-	-- flipped ~180°. Gaps where the pose changes, like a hand-keyed object, are left to interpolate.
+	-- Keyframe reduction (and Blender's bake) remove keys that don't change anything, so a gap with
+	-- the same pose on both sides means the part was holding still. The key that ends the gap is
+	-- given the exact pose from before it, so the stretch doesn't drift by the export's rounding.
+	-- The gap itself is left empty: the curves interpolate between the two identical keys, and hold
+	-- a part's last key to the end of the clip, so filling them would only add keys that undo the
+	-- reduction. Gaps where the pose changes, like a hand-keyed object, are left to interpolate.
 	local frameOrder: { number } = {}
 	for frame in animation.frames do
 		table.insert(frameOrder, frame)
 	end
 	table.sort(frameOrder)
 
-	-- Each part's last keyed pose, and the frames since then where it had none
+	-- Each part's last keyed pose, and the index in frameOrder it was keyed on
 	local lastPose: Pose = {}
-	local missing: { [string]: { number } } = {}
+	local lastIndex: { [string]: number } = {}
 
-	for _, frame in frameOrder do
+	for index, frame in frameOrder do
 		local pose = animation.frames[frame]
 
 		for name, cframe in pose do
-			local gap = missing[name]
+			const previous = lastIndex[name]
 			-- 0.01 allows for rounding in the export, which near a 180° turn makes equal poses
-			-- differ by up to about 0.004
-			if gap and #gap > 0 and lastPose[name]:FuzzyEq(cframe, 1e-2) then
-				-- Use the exact pose from before the gap throughout, including on the frame that ends
-				-- it. Near 180° even that rounding difference can make the Animator spin the part
-				-- the long way round, so a still stretch must not differ at all.
-				const held = lastPose[name]
-				for _, gapFrame in gap do
-					animation.frames[gapFrame][name] = held
-				end
-				pose[name] = held
-				cframe = held
+			-- differ by up to about 0.004. Only across a gap, so a part creeping a little each
+			-- frame isn't held still
+			if previous and previous < index - 1 and lastPose[name]:FuzzyEq(cframe, 1e-2) then
+				pose[name] = lastPose[name]
+				cframe = lastPose[name]
 			end
 
 			lastPose[name] = cframe
-			missing[name] = {}
-		end
-
-		-- Only parts already seen, so nothing gets a pose before its first keyframe
-		for name in lastPose do
-			if not pose[name] then
-				table.insert(missing[name], frame)
-			end
-		end
-	end
-
-	-- Blender holds a part's last pose to the end, so do the same after its last keyframe
-	for name, gap in missing do
-		for _, gapFrame in gap do
-			animation.frames[gapFrame][name] = lastPose[name]
+			lastIndex[name] = index
 		end
 	end
 
@@ -362,9 +358,53 @@ function KeyframeData.ApplyFrame(constraints: { [string]: AnimationConstraint },
 	end
 end
 
--- Builds a KeyframeSequence from the animation. Every part's constraint hangs off the
--- root, so each Keyframe holds a root Pose with one child Pose per part.
-function KeyframeData.ApplyAnimationDataToAssembly(animation: Animation, assembly: Model): KeyframeSequence
+-- v moved by whole turns so it's as close as possible to previous
+const function NearestTurn(v: number, previous: number): number
+	return v + 2 * math.pi * math.round((previous - v) / (2 * math.pi))
+end
+
+-- The rotation as XYZ Euler angles, picked to follow on from the previous frame's. Every rotation
+-- has two Euler sets, (x, y, z) and (x + pi, pi - y, z + pi), and any angle can move by whole turns.
+-- ToEulerAnglesXYZ picks one set within +-180°, so a part turning past that boundary would jump
+-- by 360° between frames and spin the long way when interpolated. Choosing the set and turns that
+-- move least from the previous frame keeps every curve continuous.
+const function UnwrapEuler(cframe: CFrame, previous: Vector3?): Vector3
+	const x, y, z = cframe:ToEulerAnglesXYZ()
+	if not previous then
+		return Vector3.new(x, y, z)
+	end
+
+	const a = Vector3.new(NearestTurn(x, previous.X), NearestTurn(y, previous.Y), NearestTurn(z, previous.Z))
+	const b = Vector3.new(NearestTurn(x + math.pi, previous.X), NearestTurn(math.pi - y, previous.Y), NearestTurn(z + math.pi, previous.Z))
+
+	const da, db = a - previous, b - previous
+	if math.abs(da.X) + math.abs(da.Y) + math.abs(da.Z) <= math.abs(db.X) + math.abs(db.Y) + math.abs(db.Z) then
+		return a
+	end
+	return b
+end
+
+-- Adds three FloatCurves named X, Y and Z under the curve and returns them in that order
+const function AddAxisCurves(parent: Instance): { FloatCurve }
+	const curves = {}
+	for _, axis in { "X", "Y", "Z" } do
+		const curve = Instance.new("FloatCurve")
+		curve.Name = axis
+		curve.Parent = parent
+		table.insert(curves, curve)
+	end
+	return curves
+end
+
+-- Each part's pose at every key time, keyed by time in seconds and then part name
+export type KeyframePoses = { [number]: { [string]: CFrame } }
+
+-- Builds a CurveAnimation from the animation. It mirrors the Pose tree: a root Folder with one
+-- Folder per part, each holding a Position and a Rotation curve. Writing the curves directly,
+-- rather than Poses, sets exactly which Euler angles get interpolated, so nothing spins the long way.
+-- Also returns the poses written to the curves, so callers can use them without reading the
+-- curves back, which is far slower
+function KeyframeData.ApplyAnimationDataToAssembly(animation: Animation, assembly: Model): (CurveAnimation, KeyframePoses)
 	-- Also errors if the assembly has no skeleton
 	const constraints = KeyframeData.GetConstraints(assembly)
 
@@ -374,72 +414,91 @@ function KeyframeData.ApplyAnimationDataToAssembly(animation: Animation, assembl
 		animation = KeyframeData.ApplyFit(animation, fit)
 	end
 
-	const clip = Instance.new("KeyframeSequence")
+	const clip = Instance.new("CurveAnimation")
 	clip.Name = assembly.Name
 	-- A simulation plays once and stays on its last frame
 	clip.Loop = false
 
-	-- In order, so each part's pose can be compared with its pose on the previous keyframe
+	const rootFolder = Instance.new("Folder")
+	rootFolder.Name = ROOT_NAME
+	rootFolder.Parent = clip
+
+	-- In order, so each part's rotation can follow on from its rotation on the previous frame
 	const frameOrder: { number } = {}
 	for frameNum in animation.frames do
 		table.insert(frameOrder, frameNum)
 	end
 	table.sort(frameOrder)
 
-	-- Each part's previous Pose, and its rotation as the quaternion Roblox interpolates with. This
-	-- module's own Pose type hides Roblox's Pose class, hence typeof.
-	const previousPoses: { [string]: typeof(Instance.new("Pose")) } = {}
-	const previousRotations: { [string]: { number } } = {}
+	type PartCurves = { position: { FloatCurve }, rotation: { FloatCurve }, previousAngles: Vector3? }
+	const partCurves: { [string]: PartCurves } = {}
+
+	const function GetPartCurves(name: string): PartCurves
+		const existing = partCurves[name]
+		if existing then
+			return existing
+		end
+
+		const folder = Instance.new("Folder")
+		folder.Name = name
+		folder.Parent = rootFolder
+
+		const position = Instance.new("Vector3Curve")
+		position.Name = "Position"
+		position.Parent = folder
+
+		const rotation = Instance.new("EulerRotationCurve")
+		rotation.Name = "Rotation"
+		rotation.RotationOrder = Enum.RotationOrder.XYZ
+		rotation.Parent = folder
+
+		const curves: PartCurves = {
+			position = AddAxisCurves(position),
+			rotation = AddAxisCurves(rotation),
+			previousAngles = nil,
+		}
+		partCurves[name] = curves
+		return curves
+	end
+
+	-- Blender gives a sample on every frame, so straight lines between them are enough, and
+	-- don't overshoot like cubic keys can
+	const LINEAR = Enum.KeyInterpolationMode.Linear
+
+	const poses: KeyframePoses = {}
 
 	for _, frameNum in frameOrder do
 		const frame = animation.frames[frameNum]
-		const keyframe = Instance.new("Keyframe")
 		-- Shift so the clip starts at 0 even if Blender's first key isn't on frame 0
-		keyframe.Time = (frameNum - animation.firstFrame) / animation.fps
-		keyframe.Parent = clip
-
-		const rootPose = Instance.new("Pose")
-		rootPose.Name = ROOT_NAME
-		rootPose.Parent = keyframe
+		const time = (frameNum - animation.firstFrame) / animation.fps
+		const timePoses: { [string]: CFrame } = {}
+		poses[time] = timePoses
 
 		for objName, objCFrame in frame do
 			-- Skip parts the rig has no joint for
 			if not constraints[objName] then
 				continue
-			end 
-
-			-- Same rest-relative offset ApplyFrame writes to Transform
-			const pose = Instance.new("Pose")
-			pose.Name = objName
-			const cf = (animation.rest[objName]:Inverse() * objCFrame)
-
-			-- Offset by an arbitratily small enough number to force roblox to recompute the CFrame
-			-- This is what was causing the sudden rotations from one keyframe to another 
-			-- Not the desired fix, but it's the only thing that's helped.
-			pose.CFrame = (cf * CFrame.Angles(1e-10, 0, 0)):Orthonormalize()
-			pose.Parent = rootPose
-
-			-- Roblox turns each pose into the quaternion with w >= 0 to interpolate. When a part's
-			-- rotation passes through 180° between two keyframes, those quaternions point opposite
-			-- ways, so interpolating goes the long way round: a spin of ~350° in one frame. Hold the
-			-- previous pose until this one instead. The real turn is small, so the step isn't seen.
-			const axis, angle = pose.CFrame:ToAxisAngle()
-			const rotation = { math.cos(angle / 2), axis.X * math.sin(angle / 2), axis.Y * math.sin(angle / 2), axis.Z * math.sin(angle / 2) }
-			const previous = previousRotations[objName]
-
-			if previous then
-				const dot = previous[1] * rotation[1] + previous[2] * rotation[2] + previous[3] * rotation[3] + previous[4] * rotation[4]
-				if dot < 0 then
-					previousPoses[objName].EasingStyle = Enum.PoseEasingStyle.Constant
-				end
 			end
 
-			previousPoses[objName] = pose
-			previousRotations[objName] = rotation
+			-- Same rest-relative offset ApplyFrame writes to Transform
+			const cframe = animation.rest[objName]:Inverse() * objCFrame
+			timePoses[objName] = cframe
+			const curves = GetPartCurves(objName)
+			const angles = UnwrapEuler(cframe, curves.previousAngles)
+			curves.previousAngles = angles
+
+			const position = cframe.Position
+			curves.position[1]:InsertKey(FloatCurveKey.new(time, position.X, LINEAR))
+			curves.position[2]:InsertKey(FloatCurveKey.new(time, position.Y, LINEAR))
+			curves.position[3]:InsertKey(FloatCurveKey.new(time, position.Z, LINEAR))
+
+			curves.rotation[1]:InsertKey(FloatCurveKey.new(time, angles.X, LINEAR))
+			curves.rotation[2]:InsertKey(FloatCurveKey.new(time, angles.Y, LINEAR))
+			curves.rotation[3]:InsertKey(FloatCurveKey.new(time, angles.Z, LINEAR))
 		end
 	end
 
-	return clip
+	return clip, poses
 end
 
 -- Prints how the data was fitted to the rig, and warns about parts that still start in the
@@ -461,7 +520,7 @@ function KeyframeData.CheckRig(animation: Animation, assembly: Model)
 		const constraint = constraints[name]
 		const attachment0 = constraint and constraint.Attachment0
 		if not attachment0 then
-			warn(`{name}: no joint in the rig`)
+			--warn(`{name}: no joint in the rig`)
 			continue
 		end
 
