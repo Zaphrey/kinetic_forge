@@ -29,7 +29,7 @@ const WIDGET = plugin:CreateDockWidgetPluginGuiAsync("KineticForge", DockWidgetP
     300
 ))
 
-WIDGET.Title = "Kinetic Forge v0.0.0"
+WIDGET.Title = "Kinetic Forge v1.0.0"
 
 -- The running App's Trove. Owned here rather than by App, so it's still cleaned up when
 -- App errors partway through starting, after it has already connected signals.
@@ -1389,7 +1389,7 @@ return function(_plugin: Plugin, widget: DockWidgetPluginGui, button: PluginTool
             end))
 
             while true do
-                const success = pcall(HttpService.RequestAsync, HttpService, {
+                const success, err = pcall(HttpService.RequestAsync, HttpService, {
                     Url = `{HOME_ADDRESS}:{port}`,
                     Method = "GET"
                 })
@@ -1397,6 +1397,15 @@ return function(_plugin: Plugin, widget: DockWidgetPluginGui, button: PluginTool
                 pcall(task.cancel, animation)
 
                 if not success then
+                    -- Says why, since a blocked request and a closed Blender look the same otherwise
+                    const reason = tostring(err)
+                    const lower = string.lower(reason)
+                    if string.find(lower, "not enabled") or string.find(lower, "permission") or string.find(lower, "denied") then
+                        warn(`Kinetic Forge isn't allowed to make HTTP requests ({reason}). Turn on File > Experience Settings > Security > Allow HTTP Requests and click Save, and allow Kinetic Forge's HTTP access to localhost in Plugins > Manage Plugins, then connect again.`)
+                    elseif not connected then
+                        warn(`Couldn't reach Blender at {HOME_ADDRESS}:{port} ({reason}). Check that Blender is open with the add-on enabled, and that its Export box shows the same port.`)
+                    end
+
                     connectionStatus.Text = ":x-sharp: Failed to Establish Connection"
                     task.wait(2)
 
@@ -1487,6 +1496,8 @@ return function(_plugin: Plugin, widget: DockWidgetPluginGui, button: PluginTool
 
             syncKeyframesButton.Text = "Successfully Synced!"
         else
+            -- response holds the request's error here
+            warn(`Couldn't get the keyframes from Blender ({tostring(response)}). Check that Blender is still open, and that HTTP requests are allowed (File > Experience Settings > Security > Allow HTTP Requests).`)
             syncKeyframesButton.Text = "Failed to Sync."
         end
 
