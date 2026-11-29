@@ -2,9 +2,9 @@
 --!optimize 2
 --!native
 
-local Types = require(script.Parent.UIParser.Types) 
-local Shared = require(script.Parent.UIParser.Shared)
-local Styles = require(script.Styles) 
+-- ./ is beside Markup, @self/ is inside it
+local Types = require("./UIParser/Types")
+local Styles = require("@self/Styles")
 
 const toReplace: { [string]: string } = {
 

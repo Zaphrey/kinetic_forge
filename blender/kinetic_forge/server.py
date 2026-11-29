@@ -1,12 +1,17 @@
+import queue
 import socket
 import threading
 import traceback
-from urllib.parse import parse_qs, urlparse
-from . import export_keyframes
-import bpy
-import queue
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
+from urllib.parse import urlparse
+
+import bpy
+
+from . import export_keyframes
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8080
 
 # What comes back through the reply queue: a result, or the exception the function raised
 Reply = tuple[Literal["ok"], Any] | tuple[Literal["error"], BaseException]
@@ -17,10 +22,6 @@ class Job:
     reply: "queue.Queue[Reply]"       # where the main thread puts the answer
 
 _jobs: queue.Queue[Job] = queue.Queue()
-
-
-HOST = "127.0.0.1"
-DEFAULT_PORT = 8080
 
 latest_keyframe_data: bytes | None = None
 
@@ -46,7 +47,6 @@ def run_on_main_thread(func, timeout=5):
     success, content = reply.get(timeout=timeout)
 
     if success == "error":
-        # print(content)
         raise Exception(content)
 
     return content
@@ -132,7 +132,6 @@ class Server():
 
             parsed = urlparse(target)
             path = parsed.path
-            query = parse_qs(parsed.query)
 
             if path == "/":
                 body = b"<h1>Hello from Python HTTP Server</h1>"
@@ -140,12 +139,6 @@ class Server():
 
             if path == "/keyframes":
                 keyframes = run_on_main_thread(lambda: export_keyframes.keyframes_to_json(bpy.context.scene), timeout=30)
-                print(keyframes)
-                # if keyframes.
-
-                # props.
-                # name = query.get("name", ["world"])[0]
-                # body = f"Hello, {name}!".encode()
                 return self.http_response(200, keyframes.encode("utf-8"), "application/json")
 
             return self.http_response(404, b"Page not found")

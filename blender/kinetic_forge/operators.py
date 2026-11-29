@@ -2,16 +2,29 @@ import colorsys
 import time
 
 import bpy
-import numpy as np
 
 from .export_keyframes import has_keyframes, keyframes_to_json
 from .fracture import CONCAVE_PROPERTY, CellFractureMissing, fracture
 from .keyframes import get_transform_curves, reduce_keyframes, write_transform_keys
-from .physics import Contact, apply_rigid_bodies_to_selected, remove_ghost_bodies, get_break_thresholds, get_constraint_thresholds, get_physics_step, get_piece_stress, get_touching_pieces, solve_loads
+from .physics import apply_rigid_bodies_to_selected, remove_ghost_bodies, remove_collision_insets, get_break_thresholds, get_constraint_thresholds, get_physics_step, get_piece_stress, get_touching_pieces, solve_loads
 
 
 STRESS_PROPERTY = "kf_stress"
 UNSUPPORTED_COLOR = (1.0, 0.0, 1.0, 1.0)  # magenta, so floating pieces stand out from the ramp
+
+# How long each step of the bake may run before handing back to Blender to redraw, in seconds
+BAKE_STEP_TIME = 1 / 30
+
+# Input passed on to Blender while baking: moving the mouse and the viewport. Everything else
+# (clicks, keys) is held back, so the scene can't be edited or played mid-bake
+BAKE_PASSTHROUGH_EVENTS = {
+    "MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE",
+    "TRACKPADPAN", "TRACKPADZOOM", "MOUSEROTATE", "MOUSESMARTZOOM", "NDOF_MOTION",
+}
+
+# How far the bake running in the UI has got, as (frames done, frames in total), for the panel's
+# progress bar. None while nothing is baking
+bake_progress: tuple[int, int] | None = None
 
 
 def stress_color(t: float) -> tuple[float, float, float, float]:
@@ -71,6 +84,7 @@ class KINETIC_FORGE_OT_fracture(bpy.types.Operator):
             self.report({"INFO"}, f"Fractured into {len(pieces)} pieces")
         return {"FINISHED"}
 
+
 class KINETIC_FORGE_OT_add_rigidbodies_to_selected(bpy.types.Operator):
     bl_idname = "kinetic_forge.add_rigidbodies_to_selected"
     bl_label = "Apply"
@@ -84,6 +98,13 @@ class KINETIC_FORGE_OT_add_rigidbodies_to_selected(bpy.types.Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         rewind_simulation(context)
         settings = context.scene.kinetic_forge
+
+        copy_from = None
+        if settings.copy_from_active:
+            copy_from = context.active_object
+            if copy_from is None or copy_from.rigid_body is None:
+                self.report({"ERROR"}, "Copy From Active is on, but the active object has no rigid body to copy")
+                return {"CANCELLED"}
 
         # Before anything else, so new pieces aren't built on top of invisible old ones
         ghosts = remove_ghost_bodies(context.scene)
@@ -103,7 +124,11 @@ class KINETIC_FORGE_OT_add_rigidbodies_to_selected(bpy.types.Operator):
             break_randomness=settings.break_randomness,
             break_seed=settings.break_seed,
             body_type=settings.body_type if settings.use_body_type else None,
-            start_deactivated=settings.start_deactivated
+            start_deactivated=settings.start_deactivated,
+            copy_from=copy_from,
+            update_bonds=settings.update_bonds,
+            linear_damping=settings.linear_damping,
+            angular_damping=settings.angular_damping,
         )
 
         if not meshes:
@@ -117,19 +142,143 @@ class KINETIC_FORGE_OT_add_rigidbodies_to_selected(bpy.types.Operator):
         return {"FINISHED"}
 
 
-# How far the bake running in the UI has got, as (frames done, frames in total), for the panel's
-# progress bar. None while nothing is baking
-bake_progress: tuple[int, int] | None = None
+class KINETIC_FORGE_OT_stress(bpy.types.Operator):
+    bl_idname = "kinetic_forge.stress"
+    bl_label = "Balance Load"
+    bl_description = ("Set each selected piece's constraint breaking thresholds from the weight that bond holds up: "
+                      "contact area times Breaking Threshold, plus the bond's load times Load Factor. "
+                      "Bonds carrying the structure get stronger, so it can stand until something hits it")
 
-# How long each step of the bake may run before handing back to Blender to redraw, in seconds
-BAKE_STEP_TIME = 1 / 30
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return sum(o.type == "MESH" for o in context.selected_objects) > 1
 
-# Input passed on to Blender while baking: moving the mouse and the viewport. Everything else
-# (clicks, keys) is held back, so the scene can't be edited or played mid-bake
-BAKE_PASSTHROUGH_EVENTS = {
-    "MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE",
-    "TRACKPADPAN", "TRACKPADZOOM", "MOUSEROTATE", "MOUSESMARTZOOM", "NDOF_MOTION",
-}
+    def execute(self, context: bpy.types.Context):
+        # Measure the pieces in their starting positions, not wherever the simulation left them
+        rewind_simulation(context)
+
+        # Only meshes carry load. Bond empties, curves and anything else selected have no surface
+        # to touch, so they're left out
+        pieces = [o for o in context.selected_objects if o.type == "MESH"]
+
+        touching = get_touching_pieces(pieces)
+
+        if not touching:
+            self.report({"WARNING"}, "None of the selected meshes are touching")
+            return {"CANCELLED"}
+
+        contact_map = {}
+
+        for contact in touching:
+            contact_map.setdefault((contact[0], contact[1]), contact[2])
+
+        loads, unsupported = solve_loads(contact_map)
+        thresholds = get_break_thresholds(contact_map, loads, context.scene.kinetic_forge.break_threshold, context.scene.kinetic_forge.load_factor, minimum=context.scene.kinetic_forge.break_threshold)
+
+        # Debug: compare the two parts of each threshold
+        strength = context.scene.kinetic_forge.break_threshold
+        area_terms = []
+        load_terms = []
+        for (a, b), contact in contact_map.items():
+            area_term = contact.area * strength
+            load_term = loads.get(frozenset((a, b)), 0) * context.scene.kinetic_forge.load_factor
+            area_terms.append(area_term)
+            load_terms.append(load_term)
+
+        if not context.scene.rigidbody_world:
+            bpy.ops.rigidbody.world_add()
+
+        for constraint in context.scene.rigidbody_world.constraints.objects:
+            c = constraint.rigid_body_constraint
+            if c is None:
+                continue
+
+            key = frozenset((c.object1, c.object2))
+            if key in thresholds:
+                c.use_breaking = True
+                c.breaking_threshold = thresholds[key]
+
+        return { "FINISHED" }
+
+
+class KINETIC_FORGE_OT_visualize_stress(bpy.types.Operator):
+    bl_idname = "kinetic_forge.visualize_stress"
+    bl_label = "Visualize Stress"
+    bl_description = "Color the selected pieces by how close their resting load comes to their constraints' breaking thresholds, blue (low) to red (high). Unsupported pieces turn magenta"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return (context.mode == "OBJECT" and context.scene.rigidbody_world is not None
+                and sum(o.type == "MESH" for o in context.selected_objects) > 1)
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        # Measure the pieces in their starting positions, not wherever the simulation left them
+        rewind_simulation(context)
+        scene = context.scene
+        pieces = [o for o in context.selected_objects if o.type == "MESH"]
+
+        contacts = {(a, b): contact for a, b, contact in get_touching_pieces(pieces)}
+
+        if not contacts:
+            self.report({"WARNING"}, "None of the selected pieces are touching")
+            return {"CANCELLED"}
+
+        # Only bonds between selected pieces, so other structures in the scene don't set the peak
+        selected = set(pieces)
+        thresholds = {key: value for key, value in get_constraint_thresholds(scene).items() if key <= selected}
+
+        if not thresholds:
+            self.report({"WARNING"}, "No breakable constraints found. Apply rigid bodies with breaking on first")
+            return {"CANCELLED"}
+
+        loads, unsupported = solve_loads(contacts)
+        stress = get_piece_stress(loads, thresholds, get_physics_step(scene))
+
+        # Scale to the most stressed piece so the whole ramp gets used. The raw value is kept
+        # on each piece, so pieces can still be compared between runs
+        peak = max(stress.values(), default=0) or 1
+        unsupported = set(unsupported)
+
+        for piece in pieces:
+            if piece in unsupported:
+                piece.color = UNSUPPORTED_COLOR
+                piece[STRESS_PROPERTY] = -1.0
+            else:
+                value = stress.get(piece, 0)
+                piece.color = stress_color(value / peak)
+                piece[STRESS_PROPERTY] = value
+
+        show_object_colors(context)
+
+        most = max(stress, key=stress.get, default=None)
+        message = f"Peak stress {peak:.3f} on {most.name}" if most else "No loads found"
+        overloaded = sum(value >= 1 for value in stress.values())
+        if overloaded:
+            message += f", {overloaded} pieces break under their own weight"
+        if unsupported:
+            message += f", {len(unsupported)} unsupported"
+        self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+
+class KINETIC_FORGE_OT_clear_stress(bpy.types.Operator):
+    bl_idname = "kinetic_forge.clear_stress"
+    bl_label = "Clear Stress"
+    bl_description = "Remove the stress colors from every piece in the scene"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        cleared = 0
+
+        for obj in context.scene.objects:
+            if STRESS_PROPERTY in obj:
+                del obj[STRESS_PROPERTY]
+                obj.color = (1.0, 1.0, 1.0, 1.0)
+                cleared += 1
+
+        self.report({"INFO"}, f"Cleared {cleared} pieces")
+        return {"FINISHED"}
 
 
 class KINETIC_FORGE_OT_bake_to_keyframes(bpy.types.Operator):
@@ -258,6 +407,9 @@ class KINETIC_FORGE_OT_bake_to_keyframes(bpy.types.Operator):
                                    active_object=self.bodies[0], object=self.bodies[0]):
             bpy.ops.rigidbody.objects_remove()
 
+        # Out of the simulation, so they no longer need their collision shapes pulled in
+        remove_collision_insets(self.bodies)
+
         context.scene.frame_set(self.frames[0])
 
         self.report({"INFO"}, f"Baked {len(self.bodies)} rigid bodies, frames {self.frames[0]}-{self.frames[-1]}, "
@@ -328,143 +480,4 @@ class KINETIC_FORGE_OT_copy_keyframes(bpy.types.Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         context.window_manager.clipboard = keyframes_to_json(context.scene)
         self.report({"INFO"}, "Copied keyframes to the clipboard")
-        return {"FINISHED"}
-
-
-class KINETIC_FORGE_OT_stress(bpy.types.Operator):
-    bl_idname = "kinetic_forge.stress"
-    bl_label = "Balance Load"
-    bl_description = ("Set each selected piece's constraint breaking thresholds from the weight that bond holds up: "
-                      "contact area times Breaking Threshold, plus the bond's load times Load Factor. "
-                      "Bonds carrying the structure get stronger, so it can stand until something hits it")
-
-    @classmethod
-    def poll(cls, context: bpy.types.Context) -> bool:
-        return len(context.selected_objects) > 2
-
-    def execute(self, context: bpy.types.Context):
-        # Measure the pieces in their starting positions, not wherever the simulation left them
-        rewind_simulation(context)
-
-        # def search_neighbors():
-        touching = get_touching_pieces(context.selected_objects)
-
-        contact_map = {}
-
-        for contact in touching:
-            contact_map.setdefault((contact[0], contact[1]), contact[2])
-
-        loads, unsupported = solve_loads(contact_map)
-        thresholds = get_break_thresholds(contact_map, loads, context.scene.kinetic_forge.break_threshold, context.scene.kinetic_forge.load_factor, minimum=context.scene.kinetic_forge.break_threshold)
-
-        # Debug: compare the two parts of each threshold
-        strength = context.scene.kinetic_forge.break_threshold
-        area_terms = []
-        load_terms = []
-        for (a, b), contact in contact_map.items():
-            area_term = contact.area * strength
-            load_term = loads.get(frozenset((a, b)), 0) * context.scene.kinetic_forge.load_factor
-            area_terms.append(area_term)
-            load_terms.append(load_term)
-            # print(f"{a.name} <-> {b.name}: area {area_term:.4f}, load {load_term:.4f}, total {area_term + load_term:.4f}")
-
-        # if area_terms:
-            # print(f"Area term: min {min(area_terms):.4f}, max {max(area_terms):.4f}, mean {sum(area_terms) / len(area_terms):.4f}")
-            # print(f"Load term: min {min(load_terms):.4f}, max {max(load_terms):.4f}, mean {sum(load_terms) / len(load_terms):.4f}")
-
-        # print(len(loads), unsupported)
-
-        if not context.scene.rigidbody_world:
-            bpy.ops.rigidbody.world_add()
-
-        for constraint in context.scene.rigidbody_world.constraints.objects:
-            c = constraint.rigid_body_constraint
-
-            key = frozenset((c.object1, c.object2))
-            if key in thresholds:
-                c.use_breaking = True
-                c.breaking_threshold = thresholds[key]
-
-
-        # print([contact[2][4] for contact in touching])
-        return { "FINISHED" }
-
-
-class KINETIC_FORGE_OT_visualize_stress(bpy.types.Operator):
-    bl_idname = "kinetic_forge.visualize_stress"
-    bl_label = "Visualize Stress"
-    bl_description = "Color the selected pieces by how close their resting load comes to their constraints' breaking thresholds, blue (low) to red (high). Unsupported pieces turn magenta"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context: bpy.types.Context) -> bool:
-        return (context.mode == "OBJECT" and context.scene.rigidbody_world is not None
-                and sum(o.type == "MESH" for o in context.selected_objects) > 1)
-
-    def execute(self, context: bpy.types.Context) -> set[str]:
-        # Measure the pieces in their starting positions, not wherever the simulation left them
-        rewind_simulation(context)
-        scene = context.scene
-        pieces = [o for o in context.selected_objects if o.type == "MESH"]
-
-        contacts = {(a, b): contact for a, b, contact in get_touching_pieces(pieces)}
-
-        if not contacts:
-            self.report({"WARNING"}, "None of the selected pieces are touching")
-            return {"CANCELLED"}
-
-        # Only bonds between selected pieces, so other structures in the scene don't set the peak
-        selected = set(pieces)
-        thresholds = {key: value for key, value in get_constraint_thresholds(scene).items() if key <= selected}
-
-        if not thresholds:
-            self.report({"WARNING"}, "No breakable constraints found. Apply rigid bodies with breaking on first")
-            return {"CANCELLED"}
-
-        loads, unsupported = solve_loads(contacts)
-        stress = get_piece_stress(loads, thresholds, get_physics_step(scene))
-
-        # Scale to the most stressed piece so the whole ramp gets used. The raw value is kept
-        # on each piece, so pieces can still be compared between runs
-        peak = max(stress.values(), default=0) or 1
-        unsupported = set(unsupported)
-
-        for piece in pieces:
-            if piece in unsupported:
-                piece.color = UNSUPPORTED_COLOR
-                piece[STRESS_PROPERTY] = -1.0
-            else:
-                value = stress.get(piece, 0)
-                piece.color = stress_color(value / peak)
-                piece[STRESS_PROPERTY] = value
-
-        show_object_colors(context)
-
-        most = max(stress, key=stress.get, default=None)
-        message = f"Peak stress {peak:.3f} on {most.name}" if most else "No loads found"
-        overloaded = sum(value >= 1 for value in stress.values())
-        if overloaded:
-            message += f", {overloaded} pieces break under their own weight"
-        if unsupported:
-            message += f", {len(unsupported)} unsupported"
-        self.report({"INFO"}, message)
-        return {"FINISHED"}
-
-
-class KINETIC_FORGE_OT_clear_stress(bpy.types.Operator):
-    bl_idname = "kinetic_forge.clear_stress"
-    bl_label = "Clear Stress"
-    bl_description = "Remove the stress colors from every piece in the scene"
-    bl_options = {"REGISTER", "UNDO"}
-
-    def execute(self, context: bpy.types.Context) -> set[str]:
-        cleared = 0
-
-        for obj in context.scene.objects:
-            if STRESS_PROPERTY in obj:
-                del obj[STRESS_PROPERTY]
-                obj.color = (1.0, 1.0, 1.0, 1.0)
-                cleared += 1
-
-        self.report({"INFO"}, f"Cleared {cleared} pieces")
         return {"FINISHED"}

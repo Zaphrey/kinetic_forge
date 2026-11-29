@@ -22,49 +22,21 @@
 -- Setting .Text, or calling IconText.SetText, rebuilds the row. Children the new text doesn't place
 -- (it has no marker for them) go at the end of the row.
 
-const Types = require(script.Parent.Types)
-const Shared = require(script.Parent.Shared)
+const Types = require("./Types")
+const Shared = require("./Shared")
 
-const IconText = {}
-
-IconText.Icons = {
-	play = "rbxassetid://112026295253404",
-	pause = "rbxassetid://91126450970303",
-	back = "rbxassetid://72953494575229",
-
-	-- Keyline icons, named after their files without the "keyline-icons--" prefix
-	-- An empty id shows the shortcode as plain text
-	["check-sharp"] = "rbxassetid://82517354097050",
-	["hourglass-end-sharp-fill"] = "rbxassetid://135120273320096",
-	["hourglass-half-sharp-fill"] = "rbxassetid://124647047765051",
-	["hourglass-sharp-fill"] = "rbxassetid://78189101953808",
-	["hourglass-start-sharp-fill"] = "rbxassetid://121225003610211",
-	["pause-sharp"] = "rbxassetid://122910302137640",
-	["pause-sharp-fill"] = "rbxassetid://131168675779500",
-	["play-sharp"] = "rbxassetid://114884235666529",
-	["play-sharp-fill"] = "rbxassetid://116874545330850",
-	["repeat-off-sharp-fill"] = "rbxassetid://130592933345687",
-	["repeat-sharp"] = "rbxassetid://125115840488169",
-	["rewind-sharp"] = "rbxassetid://114891489832960",
-	["rewind-sharp-fill"] = "rbxassetid://112050995763194",
-	["skip-forward-sharp"] = "rbxassetid://106369786830943",
-	["skip-forward-sharp-fill"] = "rbxassetid://115307483007688",
-	["step-backward-sharp"] = "rbxassetid://72608218387933",
-	["step-forward-sharp"] = "rbxassetid://85792050253229",
-	["stop-sharp"] = "rbxassetid://72654372925237",
-	["stop-sharp-fill"] = "rbxassetid://110419881242493",
-	["triangle-alert-sharp"] = "rbxassetid://110201426962610",
-	["triangle-alert-sharp-fill"] = "rbxassetid://111743083979474",
-	["triangle-sharp"] = "rbxassetid://129916886735054",
-	["triangle-sharp-fill"] = "rbxassetid://101943230736764",
-	["triangle-sharp-upsidedown"] = "rbxassetid://86277841745692",
-	["x-sharp"] = "rbxassetid://97157358442960",
-	["input-cursor-sharp"] = "rbxassetid://87771447087368",
-	["server-closed-sharp"] = "rbxassetid://99672674837808",
-	["server-open-sharp"] = "rbxassetid://97768034757308",
-	["upload-sharp"] = "rbxassetid://115215773061446",
-	["keyframes-sharp"] = "rbxassetid://79545295223942"
-} :: { [string]: string }
+-- kind is "text" (value is the text), "icon" (value is the image id) or "child" (value is the
+-- child node's uniqueId). Text parts also keep the tags reopened before the word (prefix), the word
+-- itself (body) and the tags closed after it (suffix), so a space can go inside those tags.
+-- spaceAfter is whether whitespace followed the part in the source
+type Part = {
+	kind: string,
+	value: string,
+	prefix: string?,
+	body: string?,
+	suffix: string?,
+	spaceAfter: boolean?,
+}
 
 const SHORTCODE = ":([%w_%-]+):"
 -- Everything IconText adds to an element carries this tag, so a rebuild can find and remove it
@@ -115,23 +87,55 @@ const PIECE_PROPERTIES = {
 	"LineHeight",
 }
 
--- kind is "text" (value is the text), "icon" (value is the image id) or "child" (value is the
--- child node's uniqueId). Text parts also keep the tags reopened before the word (prefix), the word
--- itself (body) and the tags closed after it (suffix), so a space can go inside those tags.
--- spaceAfter is whether whitespace followed the part in the source
-type Part = {
-	kind: string,
-	value: string,
-	prefix: string?,
-	body: string?,
-	suffix: string?,
-	spaceAfter: boolean?,
-}
-
 -- The spaces between words live inside the word labels rather than in the layout's gaps, so
 -- underlines, strikethroughs and highlights carry across them. Non-breaking, so the label keeps
 -- the space's width instead of trimming it
 const SPACE = "\u{00A0}"
+
+-- The Text each element was last given by BuildRow, so its own writes aren't mistaken for new
+-- text. Weak keys, so destroyed elements drop out
+const writtenText: { [Instance]: string } = setmetatable({}, { __mode = "k" }) :: any
+
+const IconText = {}
+
+IconText.Icons = {
+	play = "rbxassetid://112026295253404",
+	pause = "rbxassetid://91126450970303",
+	back = "rbxassetid://72953494575229",
+
+	-- Keyline icons, named after their files without the "keyline-icons--" prefix
+	-- An empty id shows the shortcode as plain text
+	["check-sharp"] = "rbxassetid://82517354097050",
+	["hourglass-end-sharp-fill"] = "rbxassetid://135120273320096",
+	["hourglass-half-sharp-fill"] = "rbxassetid://124647047765051",
+	["hourglass-sharp-fill"] = "rbxassetid://78189101953808",
+	["hourglass-start-sharp-fill"] = "rbxassetid://121225003610211",
+	["pause-sharp"] = "rbxassetid://122910302137640",
+	["pause-sharp-fill"] = "rbxassetid://131168675779500",
+	["play-sharp"] = "rbxassetid://114884235666529",
+	["play-sharp-fill"] = "rbxassetid://116874545330850",
+	["repeat-off-sharp-fill"] = "rbxassetid://130592933345687",
+	["repeat-sharp"] = "rbxassetid://125115840488169",
+	["rewind-sharp"] = "rbxassetid://114891489832960",
+	["rewind-sharp-fill"] = "rbxassetid://112050995763194",
+	["skip-forward-sharp"] = "rbxassetid://106369786830943",
+	["skip-forward-sharp-fill"] = "rbxassetid://115307483007688",
+	["step-backward-sharp"] = "rbxassetid://72608218387933",
+	["step-forward-sharp"] = "rbxassetid://85792050253229",
+	["stop-sharp"] = "rbxassetid://72654372925237",
+	["stop-sharp-fill"] = "rbxassetid://110419881242493",
+	["triangle-alert-sharp"] = "rbxassetid://110201426962610",
+	["triangle-alert-sharp-fill"] = "rbxassetid://111743083979474",
+	["triangle-sharp"] = "rbxassetid://129916886735054",
+	["triangle-sharp-fill"] = "rbxassetid://101943230736764",
+	["triangle-sharp-upsidedown"] = "rbxassetid://86277841745692",
+	["x-sharp"] = "rbxassetid://97157358442960",
+	["input-cursor-sharp"] = "rbxassetid://87771447087368",
+	["server-closed-sharp"] = "rbxassetid://99672674837808",
+	["server-open-sharp"] = "rbxassetid://97768034757308",
+	["upload-sharp"] = "rbxassetid://115215773061446",
+	["keyframes-sharp"] = "rbxassetid://79545295223942"
+} :: { [string]: string }
 
 local function GetIcon(name: any): string?
 	if typeof(name) ~= "string" then
@@ -421,10 +425,6 @@ local function MergeText(parts: { Part }): { Part }
 
 	return merged
 end
-
--- The Text each element was last given by BuildRow, so its own writes aren't mistaken for new
--- text. Weak keys, so destroyed elements drop out
-const writtenText: { [Instance]: string } = setmetatable({}, { __mode = "k" }) :: any
 
 -- Lays out a TextLabel's or TextButton's text, with its shortcodes as icons
 local function BuildRow(node: Types.Node, object: GuiObject, text: string)

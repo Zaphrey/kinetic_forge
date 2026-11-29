@@ -48,7 +48,7 @@ const function GetPseudoElements(element: GuiObject): ({ [string]: boolean }, nu
 	for class, properties in pseudoElements do
 		for property, _ in properties do
 			
-			const s, m = pcall(element.GetStyled, element, property, `::{class}`)
+			const s = pcall(element.GetStyled, element, property, `::{class}`)
 			
 			if s and not elements[class] then
 				elements[class] = true

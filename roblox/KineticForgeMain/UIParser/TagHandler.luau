@@ -1,12 +1,10 @@
 --!strict
 --!optimize 2
 --!native
-local Workspace = game:GetService("Workspace")
-local CollectionService = game:GetService("CollectionService")
 
-const Shared = require(script.Parent.Shared)
-const Types = require(script.Parent.Types)
-const IconText = require(script.Parent.IconText)
+const Shared = require("./Shared")
+const Types = require("./Types")
+const IconText = require("./IconText")
 
 -- Custom elements for text with icons: a normal text element of the given class, which IconText
 -- finishes once it's rendered

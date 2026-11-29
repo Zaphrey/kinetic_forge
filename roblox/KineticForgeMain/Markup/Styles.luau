@@ -104,7 +104,8 @@ SetRule(".main-container", {
 	-- BackgroundColor3 = Color3.new(0.643137, 0.227451, 0.227451),
 })
 
-SetRule(".disabled,.disabled>>TextButton,ImageButton", {
+-- Each comma starts a separate selector, so the descendant part has to be repeated for each class
+SetRule(".disabled,.disabled>>TextButton,.disabled>>ImageButton", {
 	BackgroundTransparency = 0.5,
 	TextTransparency = 0.5,
 	Interactable = false,

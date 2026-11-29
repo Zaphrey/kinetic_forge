@@ -1,6 +1,5 @@
 import bpy
 
-from .fracture import fracture
 from .operators import KINETIC_FORGE_OT_add_rigidbodies_to_selected, KINETIC_FORGE_OT_bake_to_keyframes, KINETIC_FORGE_OT_clear_stress, KINETIC_FORGE_OT_copy_keyframes, KINETIC_FORGE_OT_fracture, KINETIC_FORGE_OT_reduce_keyframes, KINETIC_FORGE_OT_stress, KINETIC_FORGE_OT_visualize_stress
 
 from .panel import KineticForgePanel

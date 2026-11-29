@@ -77,7 +77,6 @@ def find_removable_keys(frames: np.ndarray, values: np.ndarray, tolerance: float
         return removable
 
     start = 0
-    start = 0
     end = 2
 
     while end < count:
@@ -118,6 +117,20 @@ def reduce_curve(curve: bpy.types.FCurve, tolerance: float) -> int:
     curve.update()
 
     return len(removable)
+
+
+def reduce_keyframes(objects: list[bpy.types.Object], tolerance: float) -> tuple[int, int]:
+    """Reduces the location and rotation keys of every object and returns how many keys were
+    removed out of how many there were."""
+    removed = 0
+    total = 0
+
+    for obj in objects:
+        for curve in get_transform_curves(obj):
+            total += len(curve.keyframe_points)
+            removed += reduce_curve(curve, tolerance)
+
+    return removed, total
 
 
 def changed_keys(values: np.ndarray) -> np.ndarray:
@@ -213,17 +226,3 @@ def write_transform_keys(obj: bpy.types.Object, frames: list[int], matrices: lis
         written += write_curve(obj, rotation_path, axis, frame_array, rotations[:, axis])
 
     return written
-
-
-def reduce_keyframes(objects: list[bpy.types.Object], tolerance: float) -> tuple[int, int]:
-    """Reduces the location and rotation keys of every object and returns how many keys were
-    removed out of how many there were."""
-    removed = 0
-    total = 0
-
-    for obj in objects:
-        for curve in get_transform_curves(obj):
-            total += len(curve.keyframe_points)
-            removed += reduce_curve(curve, tolerance)
-
-    return removed, total

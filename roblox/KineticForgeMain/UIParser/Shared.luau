@@ -5,8 +5,9 @@
 const AssetService = game:GetService("AssetService")
 const ReflectionService = game:GetService("ReflectionService")
 const HttpService = game:GetService("HttpService")
-const Stack = require(script.Parent.Stack)
-const Types = require(script.Parent.Types)
+
+const Stack = require("./Stack")
+const Types = require("./Types")
 
 const Shared = {}
 
@@ -19,6 +20,14 @@ Shared.Patterns = {
 	DictionaryAttributes = '([%w-]+)%s*=%s*"({.+})"',
 	PlainAttributes = `([%w-]+)%s*=%s*"([^"]*)"`,
 	FunctionAttributes = `%(([%w-]+)%)%s*=%s*"([^"]*)"`,
+}
+
+-- Stands in for a child element in its parent's text, so the parent knows where the child goes
+-- among the words (see Node.inlineChildren). Control characters, so it can't clash with text
+Shared.INLINE_MARKER_PATTERN = "\1([^\2]+)\2"
+
+Shared.UniqueStrings = {} :: {
+	[string]: boolean
 }
 
 Shared.TagInstanceMap = (function(): { [string]: string }
@@ -93,17 +102,9 @@ function Shared.CacheSourceImageSizes(source: string)
 	end
 end
 
--- Stands in for a child element in its parent's text, so the parent knows where the child goes
--- among the words (see Node.inlineChildren). Control characters, so it can't clash with text
-Shared.INLINE_MARKER_PATTERN = "\1([^\2]+)\2"
-
 function Shared.InlineMarker(uniqueId: string): string
 	return `\1{uniqueId}\2`
 end
-
-Shared.UniqueStrings = {} :: {
-	[string]: boolean
-}
 
 function Shared.GenerateRandomChars(length: number, document: Types.Document): string
 	local str = ""
@@ -257,6 +258,5 @@ function Shared.ParseTagAttributes(attributes: string): ({ [string]: any }, { [s
 
 	return parsedAttributes, eventHandlers
 end
-
 
 return Shared

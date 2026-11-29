@@ -8,6 +8,14 @@ local RunService = game:GetService("RunService")
 local Trove = require("./Trove")
 local Types = require("./Types")
 
+-- Tracks that stop on their last frame instead of starting over (see SetLooped). Weak keys, so
+-- tracks that are done with drop out
+const holdAtEnd: { [AnimationTrack]: boolean? } = setmetatable({}, { __mode = "k" }) :: any
+
+-- How far short of the end a track that doesn't loop is held. A looped track sitting exactly on
+-- its length shows its first frame
+const END_MARGIN = 1e-3
+
 local Player = {}
 
 -- Loads the sequence as a track on the assembly's Animator, inside a new Trove that's itself
@@ -74,33 +82,6 @@ function Player.ShowTime(track: AnimationTrack, assembly: Types.Assembly, time: 
     assembly.AnimationController.Animator:StepAnimations(0)
 end
 
--- Tracks that stop on their last frame instead of starting over (see SetLooped). Weak keys, so
--- tracks that are done with drop out
-const holdAtEnd: { [AnimationTrack]: boolean? } = setmetatable({}, { __mode = "k" }) :: any
-
--- How far short of the end a track that doesn't loop is held. A looped track sitting exactly on
--- its length shows its first frame
-const END_MARGIN = 1e-3
-
--- Whether the track starts over when it reaches its end (or its start, playing backwards), or
--- stops there. The track itself always loops, so it's never stopped by the engine and keeps its
--- pose; stopping at the end is done in LoadSequence's step instead
-function Player.SetLooped(track: AnimationTrack, looped: boolean)
-    holdAtEnd[track] = if looped then nil else true
-end
-
--- Whether a track that doesn't loop has run to the end it's playing towards, so playing on in the
--- same direction should start it over
-function Player.IsAtEnd(track: AnimationTrack, direction: number): boolean
-    if track.Length == 0 then
-        return false
-    end
-
-    return if direction > 0
-        then track.TimePosition >= track.Length - END_MARGIN * 2
-        else track.TimePosition <= END_MARGIN
-end
-
 function Player.LoadSequence(sequence: AnimationClip, assembly: Types.Assembly, trove: Trove.Trove): (Trove.Trove, AnimationTrack)
     const track, animTrove = LoadTrack(sequence, assembly, trove)
     const animator = assembly.AnimationController.Animator
@@ -127,6 +108,25 @@ function Player.LoadSequence(sequence: AnimationClip, assembly: Types.Assembly, 
     end))
 
     return animTrove, track
+end
+
+-- Whether the track starts over when it reaches its end (or its start, playing backwards), or
+-- stops there. The track itself always loops, so it's never stopped by the engine and keeps its
+-- pose; stopping at the end is done in LoadSequence's step instead
+function Player.SetLooped(track: AnimationTrack, looped: boolean)
+    holdAtEnd[track] = if looped then nil else true
+end
+
+-- Whether a track that doesn't loop has run to the end it's playing towards, so playing on in the
+-- same direction should start it over
+function Player.IsAtEnd(track: AnimationTrack, direction: number): boolean
+    if track.Length == 0 then
+        return false
+    end
+
+    return if direction > 0
+        then track.TimePosition >= track.Length - END_MARGIN * 2
+        else track.TimePosition <= END_MARGIN
 end
 
 return Player 

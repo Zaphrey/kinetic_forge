@@ -107,8 +107,18 @@ def collect_keyframes(scene: bpy.types.Scene) -> dict:
     # Roblox keyframes are timed in seconds, so it needs the frame rate to convert
     render = scene.render
 
+    # The range that was baked, chosen the same way as the bake: the preview range when it's on.
+    # Keyframe reduction removes settled keys at the end of each curve, so frames with no keys at
+    # all can't be told apart from frames that weren't baked without it
+    if scene.use_preview_range:
+        frame_start, frame_end = scene.frame_preview_start, scene.frame_preview_end
+    else:
+        frame_start, frame_end = scene.frame_start, scene.frame_end
+
     return {
         "fps": render.fps / render.fps_base,
+        "frameStart": frame_start,
+        "frameEnd": frame_end,
         "collection": ", ".join(sorted(c.name for c in collections)),
         # The number of keyframed meshes, since objects is keyed by index and Roblox's # can't count it
         "count": len(names),

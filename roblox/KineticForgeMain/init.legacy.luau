@@ -3,7 +3,10 @@
 --!optimize 2
 -- Creates what Studio only lets a plugin make once, then starts App with it. When the plugin
 -- runs from PluginDebugService, it also starts App again whenever a module's code changes,
--- so edits synced in by Rojo show up without reloading the plugin.
+-- so edits synced into it show up without reloading the plugin.
+
+-- What App returns: starts the plugin, putting everything it makes in the given Trove
+type StartApp = (Plugin, DockWidgetPluginGui, PluginToolbarButton, any) -> ()
 
 -- How long to wait for more changes before reloading, since one sync can touch several files
 const RELOAD_DELAY = 0.2
@@ -22,9 +25,6 @@ const WIDGET = plugin:CreateDockWidgetPluginGuiAsync("KineticForge", DockWidgetP
 ))
 
 WIDGET.Title = "Kinetic Forge v0.0.0"
-
--- What App returns: starts the plugin, putting everything it makes in the given Trove
-type StartApp = (Plugin, DockWidgetPluginGui, PluginToolbarButton, any) -> ()
 
 -- The running App's Trove. Owned here rather than by App, so it's still cleaned up when
 -- App errors partway through starting, after it has already connected signals.
@@ -107,4 +107,3 @@ Start()
 
 -- Only on the first start, so reloads don't hide or show the widget
 WIDGET.Enabled = true
- 

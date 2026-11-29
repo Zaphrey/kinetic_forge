@@ -2,16 +2,14 @@
 --!optimize 2
 --!native
 
-const HttpService = game:GetService("HttpService")
-const ReflectionService = game:GetService("ReflectionService")
 const CollectionService = game:GetService("CollectionService")
 
-const Shared = require(script.Shared)
-const Stack = require(script.Stack)
-const TagHandlers = require(script.TagHandler)
-const Types = require(script.Types)
-const GetPseudoElements = require(script.GetPseudoElements)
-
+-- String requires, so the editor's type checker can follow them by file path. @self/ is this
+-- module's own children (the other files in UIParser/)
+const Shared = require("@self/Shared")
+const Stack = require("@self/Stack")
+const TagHandlers = require("@self/TagHandler")
+const Types = require("@self/Types")
 
 export type DocumentSource = {
 	markup: string,
@@ -20,9 +18,32 @@ export type DocumentSource = {
 	}
 }
 
-local Parser = {}
+-- A width or height attribute: { size = UDim } for a fixed size, or { auto = true } for "auto"
+type Dimension = { size: UDim?, auto: boolean }
 
-const connections: { [string]: RBXScriptConnection } = {}
+export type Page = {
+	rendered: { GuiObject },
+	GetObjectsByClass: (class: string) -> { Types.Node },
+	GetObjectById: (id: string) -> Types.Node?,
+	GetNodeFromElement: (element: Instance) -> Types.Node?,
+	GetObjectsByTag: (tag: string) -> { Types.Node },
+	InsertBefore: (object: Types.Node | string, newObject: Types.Node) -> (),
+	InsertAfter: (object: Types.Node | string, newObject: Types.Node) -> (),
+	InsertStart: (object: Types.Node | string, newObject: Types.Node) -> (),
+	InsertEnd: (object: Types.Node | string, newObject: Types.Node) -> (),
+	DeleteObject: (object: Types.Node | string) -> (),
+	Destroy: () -> (),
+}
+
+--[[
+export type NodeData = {
+	tag: string, 
+	childIds: { string }?, 
+	attributes: { [string]: any }?, 
+	eventHandlers: { [string]: InjectableFunction }?,
+	innerText: string? 
+}
+]]
 
 const RichTextTags = {
 	b = true,
@@ -38,45 +59,236 @@ const RichTextTags = {
 	mark = true,
 }
 
-local function ReverseInPlace<T>(array: { T }): ()
-	local i, j = 1, #array
+local Parser = {}
 
-	while i < j do
-		array[i], array[j] = array[j], array[i]
-		i += 1
-		j -= 1
+-- Places a child element inline in its parent's text (see Node.inlineChildren). It fits its content
+-- unless it's given a width: styles like .textbox fill their parent's width, which in a row that
+-- sizes itself to its content keeps pushing the row wider
+local function MakeInline(node: Types.Node, parent: Types.Node)
+	table.insert(parent.textBlob, Shared.InlineMarker(node.uniqueId))
+
+	if node.attributes["width"] == nil then
+		node.attributes["width"] = "auto"
 	end
 end
 
-const function ScanForClosingTag(lines: Stack.Stack<string>, tag: string): string?
-	const openPattern = `<{tag}%f[%s>]`
-	const closePattern = `</{tag}>`
-	const contentPattern = `^%s*<{tag}%f[%s>][^>]*>(.*)</{tag}>$`
+-- Reads a width/height value: 120 or "120px" (pixels), "50%" (of the parent), "50% + 10px" /
+-- "50%-10" (both), or "auto" (sizes to its content on that axis)
+local function ParseDimension(value: any, attribute: string): Dimension?
+	if value == nil then
+		return nil
+	end
 
-	local statement = ""
-	local depth = 0
+	if typeof(value) == "number" then
+		return { size = UDim.new(0, value), auto = false }
+	end
 
-	repeat
-		if #lines == 0 then
-			return nil
+	if typeof(value) ~= "string" then
+		error(`Invalid {attribute}: {value}`)
+	end
+
+	const text = (value:lower():gsub("%s+", ""))
+
+	if text == "auto" then
+		return { auto = true }
+	end
+
+	const scale, sign, offset = text:match("^(%-?[%d%.]+)%%([%+%-])([%d%.]+)p?x?$")
+	if scale then
+		const signedOffset = (tonumber(offset) :: number) * (if sign == "-" then -1 else 1)
+		return { size = UDim.new((tonumber(scale) :: number) / 100, signedOffset), auto = false }
+	end
+
+	const percent = text:match("^(%-?[%d%.]+)%%$")
+	if percent then
+		return { size = UDim.new((tonumber(percent) :: number) / 100, 0), auto = false }
+	end
+
+	const pixels = text:match("^(%-?[%d%.]+)p?x?$")
+	if pixels then
+		return { size = UDim.new(0, tonumber(pixels) :: number), auto = false }
+	end
+
+	error(`Invalid {attribute}: "{value}". Use a number of pixels, "50%", "50% + 10px" or "auto"`)
+end
+
+-- The value the element shows, which is the style rule's when one sets it
+local function Styled(object: GuiObject, property: string): any
+	const ok, value = pcall(object.GetStyled, object, property)
+
+	return if ok and value ~= nil then value else (object :: any)[property]
+end
+
+-- Applies the width and height attributes. A class style's Size beats one set on the element
+-- directly, so when the page has a linked sheet they go in a rule of their own that targets just
+-- this element and outranks the class rules. An axis that isn't given keeps its styled size
+local function ApplySizeAttributes(node: Types.Node, object: GuiObject, document: Types.Document?)
+	const width = ParseDimension(node.attributes["width"], "width")
+	const height = ParseDimension(node.attributes["height"], "height")
+
+	if not width and not height then
+		return
+	end
+
+	local function resolve(): (UDim2, Enum.AutomaticSize)
+		const baseSize = Styled(object, "Size") :: UDim2
+		const baseAuto = Styled(object, "AutomaticSize") :: Enum.AutomaticSize
+
+		local x, y = baseSize.X, baseSize.Y
+		local autoX = baseAuto == Enum.AutomaticSize.X or baseAuto == Enum.AutomaticSize.XY
+		local autoY = baseAuto == Enum.AutomaticSize.Y or baseAuto == Enum.AutomaticSize.XY
+
+		-- "auto" starts from zero and grows to fit. A fixed size turns auto-sizing off on that
+		-- axis, otherwise the element would still grow past it
+		if width then
+			x = if width.auto then UDim.new(0, 0) else width.size :: UDim
+			autoX = width.auto
 		end
 
-		const nextLine = lines:pop()
-		
-		statement ..= "\n" .. nextLine
-
-		for _ in nextLine:gmatch(openPattern) do
-			depth += 1
+		if height then
+			y = if height.auto then UDim.new(0, 0) else height.size :: UDim
+			autoY = height.auto
 		end
 
-		for _ in nextLine:gmatch(closePattern) do
-			depth -= 1
+		const automaticSize = if autoX and autoY then Enum.AutomaticSize.XY
+			elseif autoX then Enum.AutomaticSize.X
+			elseif autoY then Enum.AutomaticSize.Y
+			else Enum.AutomaticSize.None
+
+		return UDim2.new(x, y), automaticSize
+	end
+
+	const sheet = document and document.StyleSheet
+
+	if not sheet then
+		const size, automaticSize = resolve()
+		object.Size = size
+		object.AutomaticSize = automaticSize
+		return
+	end
+
+	-- Deferred so the element is in the page and its class styles have applied, which is where an
+	-- axis that wasn't given takes its size from
+	task.defer(function()
+		if node.element ~= object or not object.Parent then
+			return
 		end
-	until depth == 0
 
-	const content = statement:match(contentPattern)
+		const size, automaticSize = resolve()
 
-	return content
+		const rule = Instance.new("StyleRule")
+		rule.Name = `size_{node.uniqueId}`
+		rule.Selector = `.rbmluniqueelement_{node.uniqueId}`
+		-- Above every class rule, so the attributes always win
+		rule.Priority = 1000
+		rule:SetProperty("Size", size)
+		rule:SetProperty("AutomaticSize", automaticSize)
+		rule.Parent = sheet
+
+		-- Not in node.connections: the parser disconnects those before destroying the element,
+		-- and this has to run when it's destroyed
+		object.Destroying:Once(function()
+			rule:Destroy()
+		end)
+	end)
+end
+
+function RecursiveClear(t: any)
+	if typeof(t) == "table" then
+		for _, v in t do
+			if typeof(v) == "table" then
+				RecursiveClear(v)
+			end
+		end
+
+		table.clear(t)
+	else 
+		t = nil
+	end
+end
+
+-- Removes a node and its children from the document and destroys their elements. Runs both when
+-- a node is deleted through the page and when its element is destroyed from outside (through the
+-- "cleanup" connection), so it has to be safe to reach the same node more than once.
+function ClearNode(node: Types.Node, document: Types.Document): boolean
+	-- Read up front: RecursiveClear below empties the node, uniqueId included
+	const id = node.uniqueId
+	const parentId = node.parentId
+
+	-- Already cleared, or never part of this document
+	if not id or not document.Nodes or document.Nodes[id] ~= node then
+		return false
+	end
+
+	-- Unregister first, so anything that fires while this runs (e.g. a child's Destroying) sees
+	-- the node as gone and doesn't clear it a second time
+	document.Nodes[id] = nil
+
+	if document.NodeCount then
+		document.NodeCount -= 1
+	end
+
+	-- Disconnect before destroying the element, otherwise its own "cleanup" connection would fire
+	if node.connections then
+		for _, connection in node.connections do
+			connection:Disconnect()
+		end
+	end
+
+	if node.eventHandlers and document.Functions then
+		for _, functionKey in node.eventHandlers do
+			document.Functions[functionKey] = nil
+		end
+	end
+
+	-- A copy: each child removes itself from this list as it's cleared, which would skip entries
+	if node.childIds then
+		for _, childId in table.clone(node.childIds) do
+			const child = document.Nodes[childId]
+
+			if child then
+				ClearNode(child, document)
+			end
+		end
+	end
+
+	if node.element then
+		node.element:Destroy()
+	end
+
+	if document.Pointers then
+		for _, class in document.Pointers.Class do
+			const nodeIndex = table.find(class, id)
+
+			if nodeIndex then
+				table.remove(class, nodeIndex)
+			end
+		end
+
+		for attribute, pointerId in document.Pointers.Id do
+			if pointerId == id then
+				document.Pointers.Id[attribute] = nil
+			end
+		end
+	end
+
+	const parent = parentId and document.Nodes[parentId]
+
+	if parent and parent.childIds then
+		const childIndex = table.find(parent.childIds, id)
+
+		if childIndex then
+			table.remove(parent.childIds, childIndex)
+		end
+	end
+
+	if Shared.UniqueStrings then
+		Shared.UniqueStrings[id] = nil
+	end
+
+	RecursiveClear(node)
+
+	return true
 end
 
 function Parser.SplitStringArray(content: string, storageOperator: string?)
@@ -287,17 +499,6 @@ function Parser.AssignNodePointers(node: Types.Node, pointers: Types.Pointers)
 	end
 end
 
--- Places a child element inline in its parent's text (see Node.inlineChildren). It fits its content
--- unless it's given a width: styles like .textbox fill their parent's width, which in a row that
--- sizes itself to its content keeps pushing the row wider
-local function MakeInline(node: Types.Node, parent: Types.Node)
-	table.insert(parent.textBlob, Shared.InlineMarker(node.uniqueId))
-
-	if node.attributes["width"] == nil then
-		node.attributes["width"] = "auto"
-	end
-end
-
 function Parser.ParseTokens(tokens: { Types.Token }, pointers: Types.Pointers): ( { [string]: Types.Node }, number )
 	local root: { string } = {}
 	
@@ -424,10 +625,8 @@ function Parser.ParseDocument(documentSource: DocumentSource): Types.Document
 		NodeIds = {}
 	}
 	
-	local t = os.clock()
 	const tokens = Parser.Tokenize(documentSource.markup)
 	
-	t = os.clock()
 	const document, nodeCount = Parser.ParseTokens(tokens, pointers)
 	
 	return {
@@ -439,15 +638,6 @@ function Parser.ParseDocument(documentSource: DocumentSource): Types.Document
 	} :: Types.Document
 end
 
---[[
-export type NodeData = {
-	tag: string, 
-	childIds: { string }?, 
-	attributes: { [string]: any }?, 
-	eventHandlers: { [string]: InjectableFunction }?,
-	innerText: string? 
-}
-]]
 function Parser.CreateDocumentNode(nodeData: Types.NodeData, document: Types.Document): Types.Node
 	const eventHandlers: { [string]: string } = {}
 	
@@ -507,130 +697,6 @@ function Parser.CreateDocumentNode(nodeData: Types.NodeData, document: Types.Doc
 	document.NodeCount = (document.NodeCount or 0) + 1
 
 	return node
-end
-
--- A width or height attribute: { size = UDim } for a fixed size, or { auto = true } for "auto"
-type Dimension = { size: UDim?, auto: boolean }
-
--- Reads a width/height value: 120 or "120px" (pixels), "50%" (of the parent), "50% + 10px" /
--- "50%-10" (both), or "auto" (sizes to its content on that axis)
-local function ParseDimension(value: any, attribute: string): Dimension?
-	if value == nil then
-		return nil
-	end
-
-	if typeof(value) == "number" then
-		return { size = UDim.new(0, value), auto = false }
-	end
-
-	if typeof(value) ~= "string" then
-		error(`Invalid {attribute}: {value}`)
-	end
-
-	const text = (value:lower():gsub("%s+", ""))
-
-	if text == "auto" then
-		return { auto = true }
-	end
-
-	const scale, sign, offset = text:match("^(%-?[%d%.]+)%%([%+%-])([%d%.]+)p?x?$")
-	if scale then
-		const signedOffset = (tonumber(offset) :: number) * (if sign == "-" then -1 else 1)
-		return { size = UDim.new((tonumber(scale) :: number) / 100, signedOffset), auto = false }
-	end
-
-	const percent = text:match("^(%-?[%d%.]+)%%$")
-	if percent then
-		return { size = UDim.new((tonumber(percent) :: number) / 100, 0), auto = false }
-	end
-
-	const pixels = text:match("^(%-?[%d%.]+)p?x?$")
-	if pixels then
-		return { size = UDim.new(0, tonumber(pixels) :: number), auto = false }
-	end
-
-	error(`Invalid {attribute}: "{value}". Use a number of pixels, "50%", "50% + 10px" or "auto"`)
-end
-
--- The value the element shows, which is the style rule's when one sets it
-local function Styled(object: GuiObject, property: string): any
-	const ok, value = pcall(object.GetStyled, object, property)
-
-	return if ok and value ~= nil then value else (object :: any)[property]
-end
-
--- Applies the width and height attributes. A class style's Size beats one set on the element
--- directly, so when the page has a linked sheet they go in a rule of their own that targets just
--- this element and outranks the class rules. An axis that isn't given keeps its styled size
-local function ApplySizeAttributes(node: Types.Node, object: GuiObject, document: Types.Document?)
-	const width = ParseDimension(node.attributes["width"], "width")
-	const height = ParseDimension(node.attributes["height"], "height")
-
-	if not width and not height then
-		return
-	end
-
-	local function resolve(): (UDim2, Enum.AutomaticSize)
-		const baseSize = Styled(object, "Size") :: UDim2
-		const baseAuto = Styled(object, "AutomaticSize") :: Enum.AutomaticSize
-
-		local x, y = baseSize.X, baseSize.Y
-		local autoX = baseAuto == Enum.AutomaticSize.X or baseAuto == Enum.AutomaticSize.XY
-		local autoY = baseAuto == Enum.AutomaticSize.Y or baseAuto == Enum.AutomaticSize.XY
-
-		-- "auto" starts from zero and grows to fit. A fixed size turns auto-sizing off on that
-		-- axis, otherwise the element would still grow past it
-		if width then
-			x = if width.auto then UDim.new(0, 0) else width.size :: UDim
-			autoX = width.auto
-		end
-
-		if height then
-			y = if height.auto then UDim.new(0, 0) else height.size :: UDim
-			autoY = height.auto
-		end
-
-		const automaticSize = if autoX and autoY then Enum.AutomaticSize.XY
-			elseif autoX then Enum.AutomaticSize.X
-			elseif autoY then Enum.AutomaticSize.Y
-			else Enum.AutomaticSize.None
-
-		return UDim2.new(x, y), automaticSize
-	end
-
-	const sheet = document and document.StyleSheet
-
-	if not sheet then
-		const size, automaticSize = resolve()
-		object.Size = size
-		object.AutomaticSize = automaticSize
-		return
-	end
-
-	-- Deferred so the element is in the page and its class styles have applied, which is where an
-	-- axis that wasn't given takes its size from
-	task.defer(function()
-		if node.element ~= object or not object.Parent then
-			return
-		end
-
-		const size, automaticSize = resolve()
-
-		const rule = Instance.new("StyleRule")
-		rule.Name = `size_{node.uniqueId}`
-		rule.Selector = `.rbmluniqueelement_{node.uniqueId}`
-		-- Above every class rule, so the attributes always win
-		rule.Priority = 1000
-		rule:SetProperty("Size", size)
-		rule:SetProperty("AutomaticSize", automaticSize)
-		rule.Parent = sheet
-
-		-- Not in node.connections: the parser disconnects those before destroying the element,
-		-- and this has to run when it's destroyed
-		object.Destroying:Once(function()
-			rule:Destroy()
-		end)
-	end)
 end
 
 function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObject
@@ -820,6 +886,16 @@ function Parser.RenderNode(node: Types.Node, document: Types.Document?): GuiObje
 	return object
 end
 
+function Parser.CreateCleanupConnection(node: Types.Node, nodeElement: GuiObject, document: Types.Document)
+	if node.connections["cleanup"] then
+		node.connections["cleanup"]:Disconnect()
+	end
+
+	node.connections["cleanup"] = nodeElement.Destroying:Once(function()
+		ClearNode(node, document)
+	end)
+end
+
 function Parser.GetObjectsByClass(class: string, document: Types.Document): { Types.Node }
 	const objects: { Types.Node } = {}
 
@@ -853,114 +929,6 @@ function Parser.GetNodeFromElement(element: Instance, document: Types.Document):
 	end
 
 	return nil
-end
-
-function RecursiveClear(t: any)
-	if typeof(t) == "table" then
-		for _, v in t do
-			if typeof(v) == "table" then
-				RecursiveClear(v)
-			end
-		end
-
-		table.clear(t)
-	else 
-		t = nil
-	end
-end
-
--- Removes a node and its children from the document and destroys their elements. Runs both when
--- a node is deleted through the page and when its element is destroyed from outside (through the
--- "cleanup" connection), so it has to be safe to reach the same node more than once.
-function ClearNode(node: Types.Node, document: Types.Document): boolean
-	-- Read up front: RecursiveClear below empties the node, uniqueId included
-	const id = node.uniqueId
-	const parentId = node.parentId
-
-	-- Already cleared, or never part of this document
-	if not id or not document.Nodes or document.Nodes[id] ~= node then
-		return false
-	end
-
-	-- Unregister first, so anything that fires while this runs (e.g. a child's Destroying) sees
-	-- the node as gone and doesn't clear it a second time
-	document.Nodes[id] = nil
-
-	if document.NodeCount then
-		document.NodeCount -= 1
-	end
-
-	-- Disconnect before destroying the element, otherwise its own "cleanup" connection would fire
-	if node.connections then
-		for _, connection in node.connections do
-			connection:Disconnect()
-		end
-	end
-
-	if node.eventHandlers and document.Functions then
-		for _, functionKey in node.eventHandlers do
-			document.Functions[functionKey] = nil
-		end
-	end
-
-	-- A copy: each child removes itself from this list as it's cleared, which would skip entries
-	if node.childIds then
-		for _, childId in table.clone(node.childIds) do
-			const child = document.Nodes[childId]
-
-			if child then
-				ClearNode(child, document)
-			end
-		end
-	end
-
-	if node.element then
-		node.element:Destroy()
-	end
-
-	if document.Pointers then
-		for _, class in document.Pointers.Class do
-			const nodeIndex = table.find(class, id)
-
-			if nodeIndex then
-				table.remove(class, nodeIndex)
-			end
-		end
-
-		for attribute, pointerId in document.Pointers.Id do
-			if pointerId == id then
-				document.Pointers.Id[attribute] = nil
-			end
-		end
-	end
-
-	const parent = parentId and document.Nodes[parentId]
-
-	if parent and parent.childIds then
-		const childIndex = table.find(parent.childIds, id)
-
-		if childIndex then
-			table.remove(parent.childIds, childIndex)
-		end
-	end
-
-	if Shared.UniqueStrings then
-		Shared.UniqueStrings[id] = nil
-	end
-
-	RecursiveClear(node)
-
-	return true
-end
-
-function Parser.CreateCleanupConnection(node: Types.Node, nodeElement: GuiObject, document: Types.Document)
-	if node.connections["cleanup"] then
-		node.connections["cleanup"]:Disconnect()
-	end
-
-	node.connections["cleanup"] = nodeElement.Destroying:Once(function()
-		ClearNode(node, document)
-	end)
 end
 
 function Parser.InsertAt(object: Types.Node | string, newObject: Types.Node, offset: number, document: Types.Document, parentId: string?) 
@@ -1013,20 +981,6 @@ function Parser.InsertAt(object: Types.Node | string, newObject: Types.Node, off
 		end
 	end
 end
-
-export type Page = {
-	rendered: { GuiObject },
-	GetObjectsByClass: (class: string) -> { Types.Node },
-	GetObjectById: (id: string) -> Types.Node?,
-	GetNodeFromElement: (element: Instance) -> Types.Node?,
-	GetObjectsByTag: (tag: string) -> { Types.Node },
-	InsertBefore: (object: Types.Node | string, newObject: Types.Node) -> (),
-	InsertAfter: (object: Types.Node | string, newObject: Types.Node) -> (),
-	InsertStart: (object: Types.Node | string, newObject: Types.Node) -> (),
-	InsertEnd: (object: Types.Node | string, newObject: Types.Node) -> (),
-	DeleteObject: (object: Types.Node | string) -> (),
-	Destroy: () -> (),
-}
 
 function Parser.Render(document: Types.Document): Page
 	const renderedObjects: { GuiObject } = {}

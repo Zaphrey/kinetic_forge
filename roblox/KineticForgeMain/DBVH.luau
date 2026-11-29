@@ -4,6 +4,9 @@
 
 -- Implementation from https://box2d.org/files/ErinCatto_DynamicBVH_Full.pdf
 
+const AABB_MARGIN = 4                 -- units (pixels for the UI sim) added on every side
+const DISPLACEMENT_MULTIPLIER = 4     -- how far ahead to stretch the box along movement
+
 const DBVH = {}
 DBVH.__index = DBVH
 
@@ -40,9 +43,6 @@ type BoxRequest = (objectIndex: any) -> AABB
 
 export type DBVH = typeof(setmetatable({} :: DBVHData, DBVH))
 
-const AABB_MARGIN = 4                 -- units (pixels for the UI sim) added on every side
-const DISPLACEMENT_MULTIPLIER = 4     -- how far ahead to stretch the box along movement
-
 const function FattenAABB(box: AABB, margin: number): AABB
     const m = vector.create(margin, margin, margin)
     return {
@@ -77,16 +77,13 @@ const function SurfaceAreaAABB(a: AABB): number
     return 2 * (d.x * d.y + d.y * d.z + d.z * d.x)
 end
 
-const function ComputeCost(tree: Tree): number
-    local cost = 0
+const function OverlapAABB(a: AABB, b: AABB): boolean
+    const aLo, aHi = a.lowerBound, a.upperBound
+    const bLo, bHi = b.lowerBound, b.upperBound
 
-    for _, node in tree.nodes do
-        if not node.isLeaf and not node.isFree then
-             cost += SurfaceAreaAABB(node.box)
-        end
-    end
-
-    return cost
+    return aLo.x <= bHi.x and aHi.x >= bLo.x
+        and aLo.y <= bHi.y and aHi.y >= bLo.y
+        and aLo.z <= bHi.z and aHi.z >= bLo.z
 end
 
 const function ReplaceChild(nodes: { Node }, parentIndex: number, oldChild: number, newChild: number)
@@ -120,16 +117,6 @@ const function FreeNode(tree: Tree, index: number)
     table.insert(tree.freeList, index)
     tree.nodeCount -= 1
 end
-
-const function OverlapAABB(a: AABB, b: AABB): boolean
-    const aLo, aHi = a.lowerBound, a.upperBound
-    const bLo, bHi = b.lowerBound, b.upperBound
-
-    return aLo.x <= bHi.x and aHi.x >= bLo.x
-        and aLo.y <= bHi.y and aHi.y >= bLo.y
-        and aLo.z <= bHi.z and aHi.z >= bLo.z
-end
-
 
 function DBVH.new(posRequest: BoxRequest): DBVH
     const self = { 
@@ -169,7 +156,6 @@ function DBVH.AllocateInternalNode(self: DBVH): number
         isLeaf = false,
     })
 end
-
 
 function DBVH.FindBestSibling(self: DBVH, box: AABB): number
     const nodes = self.tree.nodes
@@ -282,7 +268,6 @@ function DBVH.RefitFrom(self: DBVH, startIndex: number?)
     end
 end
 
-
 function DBVH.AttachLeaf(self: DBVH, leafIndex: number): number
     -- if not self.root then
     --     self.root = self.CreateNode(self)
@@ -348,6 +333,41 @@ function DBVH.DetachLeaf(self: DBVH, leafIndex: number)
     self:RefitFrom(grandParentIndex)
 end
 
+function DBVH.InsertLeaf(self: DBVH, objectIndex: number, box: AABB): number
+    const leafIndex = self:AllocateLeafNode(objectIndex, FattenAABB(box, AABB_MARGIN))
+    self:AttachLeaf(leafIndex)
+    return leafIndex
+end
+
+function DBVH.RemoveLeaf(self: DBVH, leafIndex: number)
+    self:DetachLeaf(leafIndex)
+    FreeNode(self.tree, leafIndex)
+end
+
+function DBVH.MoveLeaf(self: DBVH, leafIndex: number, box: AABB, displacement: vector?): boolean
+    const node = self.tree.nodes[leafIndex]
+
+    -- Still inside the fat box: nothing to do
+    if ContainsAABB(node.box, box) then
+        return false
+    end
+
+    const fat = FattenAABB(box, AABB_MARGIN)
+
+    -- Stretch the box ahead in the direction of travel so it lasts more steps
+    if displacement then
+        const d = displacement * DISPLACEMENT_MULTIPLIER
+        fat.lowerBound = vector.min(fat.lowerBound, fat.lowerBound + d)
+        fat.upperBound = vector.max(fat.upperBound, fat.upperBound + d)
+    end
+
+    self:DetachLeaf(leafIndex) 
+    node.box = fat
+    self:AttachLeaf(leafIndex)
+
+    return true
+end
+
 function DBVH.Query(self: DBVH, box: AABB, callback: (objectIndex: number) -> boolean?)
     const tree = self.tree
     if tree.rootIndex == -1 then
@@ -400,41 +420,5 @@ function DBVH.QueryPairs(self: DBVH, callback: (a: number, b: number) -> ())
         end
     end
 end
-
-function DBVH.InsertLeaf(self: DBVH, objectIndex: number, box: AABB): number
-    const leafIndex = self:AllocateLeafNode(objectIndex, FattenAABB(box, AABB_MARGIN))
-    self:AttachLeaf(leafIndex)
-    return leafIndex
-end
-
-function DBVH.RemoveLeaf(self: DBVH, leafIndex: number)
-    self:DetachLeaf(leafIndex)
-    FreeNode(self.tree, leafIndex)
-end
-
-function DBVH.MoveLeaf(self: DBVH, leafIndex: number, box: AABB, displacement: vector?): boolean
-    const node = self.tree.nodes[leafIndex]
-
-    -- Still inside the fat box: nothing to do
-    if ContainsAABB(node.box, box) then
-        return false
-    end
-
-    const fat = FattenAABB(box, AABB_MARGIN)
-
-    -- Stretch the box ahead in the direction of travel so it lasts more steps
-    if displacement then
-        const d = displacement * DISPLACEMENT_MULTIPLIER
-        fat.lowerBound = vector.min(fat.lowerBound, fat.lowerBound + d)
-        fat.upperBound = vector.max(fat.upperBound, fat.upperBound + d)
-    end
-
-    self:DetachLeaf(leafIndex) 
-    node.box = fat
-    self:AttachLeaf(leafIndex)
-
-    return true
-end
-
 
 return DBVH

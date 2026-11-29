@@ -1,10 +1,7 @@
 import os
 import sys
-from typing import Callable
 
 import bpy
-from bpy_extras import anim_utils
-import numpy as np
 
 SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CELL_COUNT = 50
@@ -18,8 +15,6 @@ for name in list(sys.modules):
         del sys.modules[name]
 
 import kinetic_forge
-from kinetic_forge.export_keyframes import keyframes_to_json
-from kinetic_forge.keyframes import reduce_keyframes
 
 def reset_scene() -> None:
     if bpy.context.object and bpy.context.object.mode != 'OBJECT':

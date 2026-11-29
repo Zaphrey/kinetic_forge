@@ -10,6 +10,29 @@ from mathutils import bvhtree, Matrix, Vector
 
 TOUCH_TOLERANCE = 0.01
 
+# Fractured pieces fit together with no gap, and Cell Fracture's cells even overlap their
+# neighbours slightly (up to about 0.9 mm on a 2 m cube). Overlapping hulls collide from the first
+# frame, and their bonds get collisions turned off, so the pieces pass through each other once they
+# break. So Apply gives each piece a Displace modifier that pulls its surface in by this much,
+# which has to cover that overlap with both pieces' insets together. Bullet builds hulls from the
+# mesh after deform modifiers, so only the simulated shape shrinks, and the mesh itself stays
+# exact for editing and exporting. Baking removes the modifier
+COLLISION_INSET = 0.001
+INSET_MODIFIER = "KF Collision Inset"
+# Pieces are never pulled in by more than this fraction of their thinnest side, so thin ones
+# don't turn inside out
+MAX_INSET_FRACTION = 0.1
+
+# Points sampled along each edge, besides its ends, when looking for where two pieces touch
+EDGE_SAMPLES = 7
+
+# Tilted off the axes so a ray is unlikely to run exactly along an edge or face
+INSIDE_RAY_DIRECTIONS = (
+    Vector((0.577, 0.577, 0.577)).normalized(),
+    Vector((-0.71, 0.21, 0.67)).normalized(),
+    Vector((0.13, -0.88, -0.45)).normalized(),
+)
+
 ConstraintType = Literal[
     "FIXED", "POINT", "HINGE", "SLIDER", "PISTON", "GENERIC", "GENERIC_SPRING", "MOTOR"
 ]
@@ -26,8 +49,6 @@ class Contact(NamedTuple):
     area: float
     distance: float
     overlapping: bool = False  # the pieces cut into each other instead of meeting face to face
-
-import numpy as np
 
 
 def solve_loads(contacts):
@@ -52,7 +73,6 @@ def solve_loads(contacts):
     # stiffness matrix C and weights w
     C = np.zeros((n, n))
     for (a, b), ct in contacts.items():
-        # print(ct)
         if ct[3] <= 1e-12 or ct[4] <= 1e-9:
             continue                                   # degenerate contact
         i, j = idx[a], idx[b]
@@ -206,12 +226,18 @@ def get_world_verts(obj: bpy.types.Object) -> np.ndarray:
     mesh = obj.data
     co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
     mesh.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+
+    # Contacts are measured on the shape Bullet collides, so the collision inset is moved in the
+    # same way the modifier does it: along each vertex normal, by strength times (1 - midlevel)
+    inset = obj.modifiers.get(INSET_MODIFIER)
+    if inset is not None and inset.show_viewport:
+        normals = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+        mesh.vertex_normals.foreach_get("vector", normals)
+        co = co + normals.reshape(-1, 3) * (inset.strength * (1 - inset.mid_level))
+
     matrix = np.array(obj.matrix_world)
-    return co.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
-
-
-# Points sampled along each edge, besides its ends, when looking for where two pieces touch
-EDGE_SAMPLES = 7
+    return co @ matrix[:3, :3].T + matrix[:3, 3]
 
 
 def surface_samples(verts: np.ndarray, tris: np.ndarray | None) -> np.ndarray:
@@ -330,14 +356,6 @@ def find_overlap_contact(
 
     contact = contact_from_points(midpoints, point, fallback_normal, toward_b, verts_a, verts_b)
     return contact._replace(overlapping=True) if contact else None
-
-
-# Tilted off the axes so a ray is unlikely to run exactly along an edge or face
-INSIDE_RAY_DIRECTIONS = (
-    Vector((0.577, 0.577, 0.577)).normalized(),
-    Vector((-0.71, 0.21, 0.67)).normalized(),
-    Vector((0.13, -0.88, -0.45)).normalized(),
-)
 
 
 def count_crossings(tree: bvhtree.BVHTree, point: Vector, direction: Vector, limit: int = 64) -> int:
@@ -657,7 +675,9 @@ def add_rigid_bodies(
     collision_shape: str | None = "CONVEX_HULL",
     use_breaking=True,
     body_type: str | None = "ACTIVE",
-    start_deactivated: bool = False
+    start_deactivated: bool = False,
+    linear_damping: float = 0.04,
+    angular_damping: float = 0.1
 ) -> None:
     # objects_add also resets the type of pieces that already have a rigid body (to Active when
     # no type is given), so only hand it the pieces that don't have one yet
@@ -689,8 +709,11 @@ def add_rigid_bodies(
             cell.rigid_body.collision_shape = collision_shape
         cell.rigid_body.friction = friction
         cell.rigid_body.restitution = bounciness
-        cell.rigid_body.kinematic = False
+        # Animated (kinematic) is left as it is, so applying settings to a keyframed body like a
+        # wrecking ball doesn't stop it following its keys. New bodies start with it off
         cell.rigid_body.mass = body_mass
+        cell.rigid_body.linear_damping = linear_damping
+        cell.rigid_body.angular_damping = angular_damping
         cell.rigid_body.use_margin = True
         cell.rigid_body.collision_margin = collision_margin
 
@@ -701,7 +724,67 @@ def add_rigid_bodies(
         cell.rigid_body.use_start_deactivated = start_deactivated
 
 
-def apply_rigid_bodies_to_selected(friction: float = 0.5, 
+COPY_SKIPPED_SETTINGS = {"rna_type"}
+
+
+def get_rigid_body_settings(obj: bpy.types.Object) -> dict:
+    # Every rigid body setting, like Blender's Copy from Active: type, shape, mass, friction,
+    # bounciness, margin, damping, deactivation, collision collections and so on
+    settings = {}
+    for prop in obj.rigid_body.bl_rna.properties:
+        if prop.is_readonly or prop.identifier in COPY_SKIPPED_SETTINGS:
+            continue
+        value = getattr(obj.rigid_body, prop.identifier)
+        # Arrays like the collision collections come back as views of the object's own values
+        settings[prop.identifier] = value[:] if getattr(prop, "is_array", False) else value
+    return settings
+
+
+def set_rigid_body_settings(targets: list[bpy.types.Object], settings: dict) -> None:
+    for target in targets:
+        if target.rigid_body is not None:
+            for name, value in settings.items():
+                setattr(target.rigid_body, name, value)
+
+
+def add_collision_insets(pieces: list[bpy.types.Object], distance: float = COLLISION_INSET) -> None:
+    # Gives each piece the Displace modifier that pulls its simulated shape in, or updates the one
+    # it already has. The mesh itself is never changed, so applying again never shrinks it further
+    for piece in pieces:
+        mesh = piece.data
+        piece_distance = distance
+
+        if mesh.vertices:
+            co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+            mesh.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+            thinnest = float((co.max(axis=0) - co.min(axis=0)).min())
+            piece_distance = min(distance, thinnest * MAX_INSET_FRACTION)
+
+        inset = piece.modifiers.get(INSET_MODIFIER)
+        if inset is None or inset.type != "DISPLACE":
+            inset = piece.modifiers.new(INSET_MODIFIER, "DISPLACE")
+
+        # With no texture, Displace moves every vertex along its normal by strength * (1 - midlevel)
+        inset.texture = None
+        inset.direction = "NORMAL"
+        inset.space = "LOCAL"
+        inset.mid_level = 0
+        inset.strength = -piece_distance
+
+        # Base would build the hull from the mesh without the modifier
+        if piece.rigid_body is not None and piece.rigid_body.mesh_source == "BASE":
+            piece.rigid_body.mesh_source = "DEFORM"
+
+
+def remove_collision_insets(objects: list[bpy.types.Object]) -> None:
+    for obj in objects:
+        inset = obj.modifiers.get(INSET_MODIFIER)
+        if inset is not None:
+            obj.modifiers.remove(inset)
+
+
+def apply_rigid_bodies_to_selected(friction: float = 0.5,
     bounciness: float = 0, 
     break_threshold: float = 0.1, 
     disable_collisions: bool = False, 
@@ -714,16 +797,35 @@ def apply_rigid_bodies_to_selected(friction: float = 0.5,
     break_randomness: float = 0,
     break_seed: int = 0,
     body_type: str | None = "ACTIVE",
-    start_deactivated: bool = False
+    start_deactivated: bool = False,
+    copy_from: bpy.types.Object | None = None,
+    update_bonds: bool = True,
+    linear_damping: float = 0.04,
+    angular_damping: float = 0.1
 ) -> list[bpy.types.Object]:
     selected = [mesh for mesh in bpy.context.selected_objects if mesh.type == "MESH"]
 
     if not selected:
         return selected
 
-    add_rigid_bodies(selected, friction, bounciness, disable_collisions, collision_margin, connect_touching, body_mass, collision_shape, use_breaking, body_type=body_type, start_deactivated=start_deactivated)
+    # Read first, since the source is usually selected too and gets the panel's settings below
+    copied = get_rigid_body_settings(copy_from) if copy_from is not None and copy_from.rigid_body is not None else None
+
+    add_rigid_bodies(selected, friction, bounciness, disable_collisions, collision_margin, connect_touching, body_mass, collision_shape, use_breaking, body_type=body_type, start_deactivated=start_deactivated, linear_damping=linear_damping, angular_damping=angular_damping)
+
+    # Replaces the panel's body settings, after add_rigid_bodies has made sure every piece has a body
+    if copied is not None:
+        set_rigid_body_settings(selected, copied)
+
+    # After the rigid bodies exist, so their mesh source can be checked, and before the contacts
+    # are found, so bonds are measured on the same shapes Bullet collides
+    add_collision_insets(selected)
 
     settings = bpy.context.scene.kinetic_forge
+
+    # Leaves every bond between the pieces exactly as it is: where it sits, its type and its settings
+    if not update_bonds:
+        return selected
 
     if settings.connect_touching:
         connect_touching_pieces(selected, break_threshold=break_threshold, disable_collisions=disable_collisions, use_breaking=use_breaking, constraint_type=constraint_type, break_randomness=break_randomness, break_seed=break_seed)
@@ -762,15 +864,18 @@ def add_constraints(
 
     # users_collection searches every collection on each access, so look it up once per piece
     collection_of: dict[bpy.types.Object, bpy.types.Collection] = {}
+    scene = bpy.context.scene
+    in_scene = {scene.collection, *scene.collection.children_recursive}
 
     for cell, other_cell, contact in pairs:
         if cell not in collection_of:
-            collection_of[cell] = cell.users_collection[0]
+            collection_of[cell] = scene_collection_of(cell, in_scene, scene)
 
         # Named like Blender's own constraint empties. Blender frees objects in name order, so
         # "Constraint" goes before pieces like "Cube_cell", while "Empty" went after them, which
         # left constraints pointing at already freed bodies and seemed to crash Blender on undo
         empty = bpy.data.objects.new("Constraint", None)
+        empty.empty_display_size = 0.1
         empty.location = contact.point
         empty.rotation_euler = constraint_rotation(type_of(cell, other_cell), contact.normal, contact.long_axis).to_euler()
         collection_of[cell].objects.link(empty)
@@ -795,6 +900,13 @@ def add_constraints(
         rbc.breaking_threshold = break_threshold * (1 + rng.uniform(-break_randomness, break_randomness))
 
     return empties
+
+
+def scene_collection_of(obj: bpy.types.Object, in_scene: set[bpy.types.Collection], scene: bpy.types.Scene) -> bpy.types.Collection:
+    # The first of the piece's collections that's actually in the scene. A piece can also be in
+    # collections that aren't (unlinked ones, or the rigid body world's), and a bond put in one of
+    # those isn't in the scene either, so the next Apply takes it out as a leftover
+    return next((c for c in obj.users_collection if c in in_scene), scene.collection)
 
 
 def add_constraint(cell: bpy.types.Object, other_cell: bpy.types.Object, contact: Contact, type: ConstraintType = "FIXED", break_threshold: float = 0.1) -> bpy.types.Object:

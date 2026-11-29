@@ -4,12 +4,13 @@ import addon_utils
 import bmesh
 import bpy
 
-from .physics import add_rigid_bodies
 from .seeds import create_seed_object, sample_seeds, world_bounds
 
 # Module names Cell Fracture has had: the current extension and the old bundled add-on
 CELL_FRACTURE_MODULE_NAMES = ("cell_fracture", "object_fracture_cell")
-CELL_FRACTURE_MARGIN = 0.001
+# Pieces fit together exactly. Apply pulls their simulated shapes in slightly with a modifier
+# (physics.COLLISION_INSET), so they don't collide with each other from the first frame
+CELL_FRACTURE_MARGIN = 0
 
 # Pieces filling less of their convex hull than this are concave enough to blow the simulation up
 MIN_HULL_FILL = 0.85
@@ -21,9 +22,9 @@ MAX_CUTS = 8
 MAX_CUT_CANDIDATES = 12
 # A cut is only made if its smaller side has at least this fraction of the piece's volume
 MIN_CUT_PART = 0.02
-# Vertices closer than this are merged within each piece. Well under CELL_FRACTURE_MARGIN, so
-# separate pieces are never pulled together
-WELD_DISTANCE = 0.0001
+# Vertices closer than this are merged within each piece. Each piece is welded on its own, so
+# this never joins separate pieces
+WELD_DISTANCE = 0.00001
 # Pieces with less than this fraction of the median piece's volume are deleted as debris
 MIN_VOLUME_FRACTION = 0.001
 
@@ -160,59 +161,6 @@ def clean_pieces(pieces: list[bpy.types.Object]) -> list[bpy.types.Object]:
     return [piece for piece in pieces if piece not in debris]
 
 
-def fracture_object(obj: bpy.types.Object, seed_count: int, cell_collection: bpy.types.Collection) -> list[bpy.types.Object]:
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-
-    bb_min, bb_max = world_bounds(obj)
-    seeds = sample_seeds(obj, seed_count, bb_min, bb_max)
-
-    # Fewer than two seeds would give back the same shape
-    if len(seeds) < 2:
-        return []
-
-    seed_obj = create_seed_object(seeds, obj)
-
-    existing = set(cell_collection.objects)
-
-    with bpy.context.temp_override(collection=cell_collection):
-        bpy.ops.object.add_fracture_cell_objects(
-            source={'VERT_CHILD'},
-            source_limit=0,
-            margin=CELL_FRACTURE_MARGIN,
-            use_debug_redraw=False,
-        )
-
-    pieces = [o for o in cell_collection.objects if o not in existing and o.type == 'MESH']
-
-    bpy.data.meshes.remove(seed_obj.data)
-
-    # Before anything measures them: origins, concavity and later splits all need closed pieces
-    pieces = clean_pieces(pieces)
-
-    # Keep the original if Cell Fracture made nothing, rather than losing its geometry
-    if not pieces:
-        return []
-
-    finish_pieces(pieces)
-
-    bpy.data.objects.remove(obj)
-    return pieces
-
-
-def finish_pieces(pieces: list[bpy.types.Object]) -> None:
-    # Rigid bodies spin around their origin, so put it at each piece's center of mass
-    bpy.ops.object.select_all(action="DESELECT")
-    for piece in pieces:
-        piece.select_set(True)
-    bpy.context.view_layer.objects.active = pieces[0]
-    bpy.ops.object.origin_set(type="ORIGIN_CENTER_OF_VOLUME", center="MEDIAN")
-
-    flag_concave_pieces(pieces)
-
-
 def is_concave_edge(edge: bmesh.types.BMEdge, tolerance: float) -> bool:
     # An inward-folding edge, like the inside corner of an L: the second face sits in front of
     # the first face's plane instead of behind it. Needs outward-facing normals
@@ -284,7 +232,7 @@ def best_cut(bm: bmesh.types.BMesh) -> tuple[bmesh.types.BMesh, bmesh.types.BMes
     best = None
     best_smaller = volume * MIN_CUT_PART
 
-    # Much finer than the concave-edge tolerance, since faces now sit only half the gap from the cut
+    # Much finer than the concave-edge tolerance, so faces near the cut aren't taken as lying on it
     cut_tolerance = max(size, 1e-6) * 1e-6
 
     for edge in concave:
@@ -292,8 +240,8 @@ def best_cut(bm: bmesh.types.BMesh) -> tuple[bmesh.types.BMesh, bmesh.types.BMes
             plane_co = edge.verts[0].co.copy()
             plane_no = face.normal.copy()
 
-            # Each half stops half the gap short of the plane, so the halves end up the same distance
-            # apart as Cell Fracture's own pieces. Touching exactly, they collided and weren't bonded
+            # Each half stops half Cell Fracture's margin short of the plane, so the halves end up
+            # the same distance apart as its own pieces
             shift = plane_no * (CELL_FRACTURE_MARGIN / 2)
             behind = cut_half(bm, plane_co - shift, plane_no, keep_behind=True, tolerance=cut_tolerance)
             in_front = cut_half(bm, plane_co + shift, plane_no, keep_behind=False, tolerance=cut_tolerance)
@@ -385,6 +333,58 @@ def split_concave_pieces(pieces: list[bpy.types.Object], cell_collection: bpy.ty
 
     return result
 
+
+def fracture_object(obj: bpy.types.Object, seed_count: int, cell_collection: bpy.types.Collection) -> list[bpy.types.Object]:
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+
+    bb_min, bb_max = world_bounds(obj)
+    seeds = sample_seeds(obj, seed_count, bb_min, bb_max)
+
+    # Fewer than two seeds would give back the same shape
+    if len(seeds) < 2:
+        return []
+
+    seed_obj = create_seed_object(seeds, obj)
+
+    existing = set(cell_collection.objects)
+
+    with bpy.context.temp_override(collection=cell_collection):
+        bpy.ops.object.add_fracture_cell_objects(
+            source={'VERT_CHILD'},
+            source_limit=0,
+            margin=CELL_FRACTURE_MARGIN,
+            use_debug_redraw=False,
+        )
+
+    pieces = [o for o in cell_collection.objects if o not in existing and o.type == 'MESH']
+
+    bpy.data.meshes.remove(seed_obj.data)
+
+    # Before anything measures them: origins, concavity and later splits all need closed pieces
+    pieces = clean_pieces(pieces)
+
+    # Keep the original if Cell Fracture made nothing, rather than losing its geometry
+    if not pieces:
+        return []
+
+    finish_pieces(pieces)
+
+    bpy.data.objects.remove(obj)
+    return pieces
+
+
+def finish_pieces(pieces: list[bpy.types.Object]) -> None:
+    # Rigid bodies spin around their origin, so put it at each piece's center of mass
+    bpy.ops.object.select_all(action="DESELECT")
+    for piece in pieces:
+        piece.select_set(True)
+    bpy.context.view_layer.objects.active = pieces[0]
+    bpy.ops.object.origin_set(type="ORIGIN_CENTER_OF_VOLUME", center="MEDIAN")
+
+    flag_concave_pieces(pieces)
 
 
 def fracture(objects: list[bpy.types.Object], seed_count: int = 50, friction: float = 0.5, bounciness: float = 0, split_concave: bool = True) -> bpy.types.Collection | None:

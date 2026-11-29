@@ -2,19 +2,26 @@
 --!native
 --!optimize 2
 
+const RunService = game:GetService("RunService")
+
 const DBVH = require("./DBVH")
-const KeyframeData = require("./KeyframeData")
-const SequencePlayer = require("./SequencePlayer")
-const Skeleton = require("./Skeleton")
-const Types = require("./UIParser/Types")
-const PluginTypes = require("./Types") 
 const TroveModule = require("./Trove")
 const RBXMLParser = require("./UIParser")  
-const RBXML_DOCUMENT = require("./Markup")
-const RunService = game:GetService("RunService")
--- local Simulation = require("./Simulation")
+const Types = require("./UIParser/Types")
 
 const DAMPING = 0.05
+
+-- The node window is a square sized by its .square-x style. When the bodies spread further than
+-- it can show, centred on the attractor, the view zooms out to fit them, down to MIN_ZOOM.
+const NODE_WINDOW_PADDING = 50 -- kept clear above and below the furthest body, in world units
+const NODE_WINDOW_MIN_ZOOM = 0.2
+-- How quickly the zoom eases towards its target, per second. Zooming out is faster, so bodies
+-- jiggling as they settle don't make the view twitch.
+const NODE_WINDOW_ZOOM_OUT_SPEED = 12
+const NODE_WINDOW_ZOOM_IN_SPEED = 12
+-- The zoom only retargets when the fitting zoom differs from the current target by more than
+-- this fraction, so bodies that never quite settle don't rescale everything every frame
+const NODE_WINDOW_ZOOM_DEADZONE = 0.05
 
 const Simulation = {}
 Simulation.__index = Simulation
@@ -200,37 +207,6 @@ const function GetContact(bodyA: Body, bodyB: Body): (vector?, number)
     return nil, 0
 end
 
-function Simulation.new(): Simulation
-    const self = {} :: SimulationData
-
-    self.bounds = nil
-    self.wallsX = true
-    self.wallsY = true
-    self.bodies = {}
-    self.forces = {}
-    self._forceIgnores = {}
-    self._leafIndices = {}
-    self._pairBuffer = {}
-
-    self._spatialTree = DBVH.new(function(objectIndex: number)
-        return CreateBox(self.bodies[objectIndex])
-    end)
-
-    return setmetatable(self, Simulation)
-end
-
--- Sets the walls bodies are kept inside: x from 0 to size.x, y from 0 to size.y, in the same
--- space as body positions. Pass nil to remove them.
-function Simulation.UpdateBounds(self: Simulation, size: vector?)
-    self.bounds = size
-end
-
--- Picks which walls of the bounds are solid: x for left and right, y for top and bottom
-function Simulation.SetWalls(self: Simulation, x: boolean, y: boolean)
-    self.wallsX = x
-    self.wallsY = y
-end
-
 -- Keeps one axis of a body inside [0, limit]. Returns the corrected position and velocity on that axis.
 -- A body too big to fit is centred instead, so it doesn't flip between the two walls.
 const function ConstrainAxis(position: number, velocity: number, halfExtent: number, limit: number): (number, number)
@@ -262,6 +238,37 @@ const function Constrain(position: vector, velocity: vector, halfExtent: vector,
     end
 
     return vector.create(x, y, 0), vector.create(vx, vy, 0)
+end
+
+function Simulation.new(): Simulation
+    const self = {} :: SimulationData
+
+    self.bounds = nil
+    self.wallsX = true
+    self.wallsY = true
+    self.bodies = {}
+    self.forces = {}
+    self._forceIgnores = {}
+    self._leafIndices = {}
+    self._pairBuffer = {}
+
+    self._spatialTree = DBVH.new(function(objectIndex: number)
+        return CreateBox(self.bodies[objectIndex])
+    end)
+
+    return setmetatable(self, Simulation)
+end
+
+-- Sets the walls bodies are kept inside: x from 0 to size.x, y from 0 to size.y, in the same
+-- space as body positions. Pass nil to remove them.
+function Simulation.UpdateBounds(self: Simulation, size: vector?)
+    self.bounds = size
+end
+
+-- Picks which walls of the bounds are solid: x for left and right, y for top and bottom
+function Simulation.SetWalls(self: Simulation, x: boolean, y: boolean)
+    self.wallsX = x
+    self.wallsY = y
 end
 
 -- Pushes every free body back inside the bounds, margin included, like a collision with an anchored wall
@@ -402,6 +409,96 @@ function Simulation.Render(self: Simulation)
             end
         end
     end
+end
+
+function Simulation.AddBody(self: Simulation, body: Body): number
+    table.insert(self.bodies, body)
+
+    self._leafIndices[#self.bodies] = self._spatialTree:InsertLeaf(#self.bodies, CreateBox(body))
+
+    return #self.bodies
+end
+
+-- Moves a body from outside the simulation (e.g. teleporting an anchored body). Keeps the
+-- spatial tree in sync, otherwise the body's old box is used and its new overlaps are never found.
+function Simulation.SetBodyPosition(self: Simulation, bodyIndex: number, position: vector)
+    const body = self.bodies[bodyIndex]
+    -- Narrowed one type at a time: the type checker won't assign to a field on the union
+    if body.primitive == "Circle" then
+        body.position = position
+    elseif body.primitive == "Rectangle" then
+        body.position = position
+    else
+        return
+    end
+
+    self._spatialTree:MoveLeaf(self._leafIndices[bodyIndex], CreateBox(body))
+end
+
+-- Resizes a rectangle body, e.g. when an automatically sized element changes size. Like
+-- SetBodyPosition, this keeps the spatial tree in sync so overlaps in the new area are found.
+function Simulation.SetBodySize(self: Simulation, bodyIndex: number, size: vector)
+    const body = self.bodies[bodyIndex]
+    if body.primitive ~= "Rectangle" then
+        return
+    end
+
+    body.size = size
+
+    self._spatialTree:MoveLeaf(self._leafIndices[bodyIndex], CreateBox(body))
+end
+
+-- Moves every body, anchored ones included, by the same offset. Used when the space the bodies
+-- live in shifts, e.g. the container resizes and its centre moves, so the layout keeps its place.
+function Simulation.ShiftBodies(self: Simulation, offset: vector)
+    if offset == vector.zero then
+        return
+    end
+
+    for index, body in self.bodies do
+        -- Narrowed one type at a time: the type checker won't assign to a field on the union
+        if body.primitive == "Circle" then
+            body.position += offset
+        elseif body.primitive == "Rectangle" then
+            body.position += offset
+        else
+            continue
+        end
+
+        self._spatialTree:MoveLeaf(self._leafIndices[index], CreateBox(body))
+    end
+end
+
+-- How far the bodies reach above or below the line y = centreY, whichever is further, counting
+-- each body's half height and margin. Twice this is the height needed to show every body
+-- with that line in the middle.
+function Simulation.GetVerticalExtent(self: Simulation, centreY: number): number
+    local extent = 0
+
+    for _, body in self.bodies do
+        local halfHeight: number
+        if body.primitive == "Circle" then
+            halfHeight = body.radius + (body.margin or 0)
+        elseif body.primitive == "Rectangle" then
+            halfHeight = body.size.y / 2 + (body.margin or 0)
+        else
+            continue
+        end
+
+        extent = math.max(extent, math.abs(body.position.y - centreY) + halfHeight)
+    end
+
+    return extent
+end
+
+function Simulation.RemoveBody(self: Simulation, bodyIndex: number)
+    const body = self.bodies[bodyIndex]
+    for _, ignores in self._forceIgnores do
+        ignores[body] = nil
+    end
+
+    self._spatialTree:RemoveLeaf(self._leafIndices[bodyIndex])
+    table.remove(self.bodies, bodyIndex)
 end
 
 -- Adds a force, replacing any with the same name. ignoreBodies are body indices the force won't
@@ -563,96 +660,6 @@ function Simulation.SetForceStrength(self: Simulation, forceName: string, streng
     return true
 end
 
-function Simulation.AddBody(self: Simulation, body: Body): number
-    table.insert(self.bodies, body)
-
-    self._leafIndices[#self.bodies] = self._spatialTree:InsertLeaf(#self.bodies, CreateBox(body))
-
-    return #self.bodies
-end
-
--- Moves a body from outside the simulation (e.g. teleporting an anchored body). Keeps the
--- spatial tree in sync, otherwise the body's old box is used and its new overlaps are never found.
-function Simulation.SetBodyPosition(self: Simulation, bodyIndex: number, position: vector)
-    const body = self.bodies[bodyIndex]
-    -- Narrowed one type at a time: the type checker won't assign to a field on the union
-    if body.primitive == "Circle" then
-        body.position = position
-    elseif body.primitive == "Rectangle" then
-        body.position = position
-    else
-        return
-    end
-
-    self._spatialTree:MoveLeaf(self._leafIndices[bodyIndex], CreateBox(body))
-end
-
--- Resizes a rectangle body, e.g. when an automatically sized element changes size. Like
--- SetBodyPosition, this keeps the spatial tree in sync so overlaps in the new area are found.
-function Simulation.SetBodySize(self: Simulation, bodyIndex: number, size: vector)
-    const body = self.bodies[bodyIndex]
-    if body.primitive ~= "Rectangle" then
-        return
-    end
-
-    body.size = size
-
-    self._spatialTree:MoveLeaf(self._leafIndices[bodyIndex], CreateBox(body))
-end
-
--- Moves every body, anchored ones included, by the same offset. Used when the space the bodies
--- live in shifts, e.g. the container resizes and its centre moves, so the layout keeps its place.
-function Simulation.ShiftBodies(self: Simulation, offset: vector)
-    if offset == vector.zero then
-        return
-    end
-
-    for index, body in self.bodies do
-        -- Narrowed one type at a time: the type checker won't assign to a field on the union
-        if body.primitive == "Circle" then
-            body.position += offset
-        elseif body.primitive == "Rectangle" then
-            body.position += offset
-        else
-            continue
-        end
-
-        self._spatialTree:MoveLeaf(self._leafIndices[index], CreateBox(body))
-    end
-end
-
--- How far the bodies reach above or below the line y = centreY, whichever is further, counting
--- each body's half height and margin. Twice this is the height needed to show every body
--- with that line in the middle.
-function Simulation.GetVerticalExtent(self: Simulation, centreY: number): number
-    local extent = 0
-
-    for _, body in self.bodies do
-        local halfHeight: number
-        if body.primitive == "Circle" then
-            halfHeight = body.radius + (body.margin or 0)
-        elseif body.primitive == "Rectangle" then
-            halfHeight = body.size.y / 2 + (body.margin or 0)
-        else
-            continue
-        end
-
-        extent = math.max(extent, math.abs(body.position.y - centreY) + halfHeight)
-    end
-
-    return extent
-end
-
-function Simulation.RemoveBody(self: Simulation, bodyIndex: number)
-    const body = self.bodies[bodyIndex]
-    for _, ignores in self._forceIgnores do
-        ignores[body] = nil
-    end
-
-    self._spatialTree:RemoveLeaf(self._leafIndices[bodyIndex])
-    table.remove(self.bodies, bodyIndex)
-end
-
 -- -- Test for now
 --     task.defer(function()
 --         while (simulationBounds.element :: Frame).AbsoluteSize.X == 0 do
@@ -759,26 +766,13 @@ end
 
 function Simulation.InitWindow(Trove: TroveModule.Trove, PAGE: RBXMLParser.Page, _DOCUMENT: Types.Document, items: { [string]: string })
     const simulationBounds = (PAGE.GetObjectById("sim-bounds") :: Types.Node)
+    const nodeWindow = (PAGE.GetObjectById("node-window") :: Types.Node).element :: Frame
     
     if not simulationBounds.element then
         return
     end
 
     simulationBounds.element:ClearAllChildren()
-
-    -- The node window is a square sized by its .square-x style. When the bodies spread further than
-    -- it can show, centred on the attractor, the view zooms out to fit them, down to MIN_ZOOM.
-    const NODE_WINDOW_PADDING = 50 -- kept clear above and below the furthest body, in world units
-    const NODE_WINDOW_MIN_ZOOM = 0.2
-    -- How quickly the zoom eases towards its target, per second. Zooming out is faster, so bodies
-    -- jiggling as they settle don't make the view twitch.
-    const NODE_WINDOW_ZOOM_OUT_SPEED = 12
-    const NODE_WINDOW_ZOOM_IN_SPEED = 12
-    -- The zoom only retargets when the fitting zoom differs from the current target by more than
-    -- this fraction, so bodies that never quite settle don't rescale everything every frame
-    const NODE_WINDOW_ZOOM_DEADZONE = 0.05
-
-    const nodeWindow = (PAGE.GetObjectById("node-window") :: Types.Node).element :: Frame
     simulationBounds.element.Size = UDim2.fromScale(1, 1)
 
     -- Test for now

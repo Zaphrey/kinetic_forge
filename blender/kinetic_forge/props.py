@@ -64,11 +64,35 @@ class KineticForgeSettings(bpy.types.PropertyGroup):
     disable_collisions: bpy.props.BoolProperty(name="Disable Collisions", default=False)
     collision_margin: bpy.props.FloatProperty(name="Collision Margin", default=0, soft_min=0, soft_max=1)
     body_mass: bpy.props.FloatProperty(name="Rigid Body Mass", default=1, min=0, soft_max=10)
+    # Blender's own defaults
+    linear_damping: bpy.props.FloatProperty(
+        name="Damping Translation",
+        description="How much of each piece's movement speed is lost over time",
+        default=0.04, min=0, max=1, subtype="FACTOR",
+    )
+    angular_damping: bpy.props.FloatProperty(
+        name="Damping Rotation",
+        description="How much of each piece's spin is lost over time",
+        default=0.1, min=0, max=1, subtype="FACTOR",
+    )
     connect_touching: bpy.props.BoolProperty(name="Connect Touching Objects", default=True)
+    update_bonds: bpy.props.BoolProperty(
+        name="Update Bonds",
+        description="Remake the bonds between the selected objects where they touch. "
+                    "Off, Apply only changes the rigid body settings and leaves every bond as it is",
+        default=True,
+    )
     use_breaking: bpy.props.BoolProperty(name="Use Breaking", default=True)
     start_deactivated: bpy.props.BoolProperty(
         name="Start Deactivated",
         description="Pieces hold still until something hits them, so the structure can't pull itself apart before then",
+        default=False,
+    )
+
+    copy_from_active: bpy.props.BoolProperty(
+        name="Copy From Active",
+        description="Give every selected object the active object's rigid body settings instead of the ones below. "
+                    "Bond settings still come from this panel",
         default=False,
     )
 
