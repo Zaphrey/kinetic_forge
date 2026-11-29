@@ -328,9 +328,12 @@ The entry script, `init.legacy.luau`, only creates the toolbar, button and widge
 Each release on the Releases page needs the add-on and the plugin, built from the repo root:
 
 ```powershell
-Compress-Archive -Path blender/kinetic_forge -DestinationPath dist/kinetic_forge.zip -Force
+& "<path to blender.exe>" --command extension build --source-dir blender/kinetic_forge --output-dir dist
+Move-Item dist/kinetic_forge-*.zip dist/kinetic_forge.zip -Force
 python tools/build_plugin.py dist/KineticForge.rbxmx
 ```
+
+Use Blender's builder for the zip, not `Compress-Archive`. Windows PowerShell's `Compress-Archive` writes paths with backslashes, which Blender's installer may not read, and it would also pack `__pycache__`. Blender puts the manifest at the zip's root and leaves out cache files. `Move-Item` drops the version from the name, since the guide refers to `kinetic_forge.zip`. Delete any older zip in `dist/` first, so only one matches.
 
 Attach these five files to the release:
 - `dist/kinetic_forge.zip`
