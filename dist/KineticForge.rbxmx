@@ -29,7 +29,7 @@ const WIDGET = plugin:CreateDockWidgetPluginGuiAsync("KineticForge", DockWidgetP
     300
 ))
 
-WIDGET.Title = "Kinetic Forge v0.0.0"
+WIDGET.Title = "Kinetic Forge v1.0.0"
 
 -- The running App's Trove. Owned here rather than by App, so it's still cleaned up when
 -- App errors partway through starting, after it has already connected signals.

@@ -12,9 +12,9 @@ type StartApp = (Plugin, DockWidgetPluginGui, PluginToolbarButton, any) -> ()
 const RELOAD_DELAY = 0.2
 
 const TOOLBAR = plugin:CreateToolbar("Kinetic Forge")
-const TOGGLE_BUTTON = TOOLBAR:CreateButton("KineticForge1", "Toggle Widget", "")
+const TOGGLE_BUTTON = TOOLBAR:CreateButton("Kinetic Forge", "Toggle Widget", "rbxassetid://134647283575035")
 
-const WIDGET = plugin:CreateDockWidgetPluginGuiAsync("KineticForge", DockWidgetPluginGuiInfo.new(
+const WIDGET = plugin:CreateDockWidgetPluginGuiAsync("Kinetic Forge", DockWidgetPluginGuiInfo.new(
     Enum.InitialDockState.Left,
     false,
     true,

@@ -9,14 +9,14 @@ It has two halves:
 - **A Blender add-on** fractures meshes, sets up the rigid bodies, runs the simulation and bakes it to keyframes. It also runs a small local server the Roblox plugin syncs the keyframes from.
 - **A Roblox Studio plugin** rigs the imported pieces with a skeleton, turns the synced keyframes into a `CurveAnimation`, previews it, and uploads it to Roblox.
 
-New to Kinetic Forge? [Install it](#installing), [try the demo scene](#try-the-demo-scene), then follow [Your first destruction](#your-first-destruction).
+New to Kinetic Forge? Download it from the [Releases page](https://github.com/Zaphrey/kinetic_forge/releases/latest), [install it](#installing), [try the demo scene](#try-the-demo-scene), then follow [Your first destruction](#your-first-destruction).
 
 ## Requirements
 
 | Requirement | Used for | How to get it |
 |---|---|---|
 | [Blender](https://www.blender.org/) 4.4 or newer | Running the add-on. Baking and exporting keyframes use Blender 4.4's slotted actions | blender.org |
-| **Cell Fracture** extension | Cutting meshes into pieces | Installed from inside Blender, see [Installing](#blender-add-on) |
+| **Cell Fracture**, a free Blender add-on | Cutting meshes into pieces. Kinetic Forge's **Fracture** button runs it | Installed from inside Blender, see [Installing](#blender-add-on) |
 | [Roblox Studio](https://create.roblox.com/) | Running the Roblox plugin, which rigs the pieces and turns the keyframes into an animation | create.roblox.com |
 | [Roblox Blender plugin](https://github.com/Roblox/roblox-blender-plugin) (optional) | Uploading the pieces from Blender straight to Roblox | See [Getting the pieces into Studio](#getting-the-pieces-into-studio). Exporting an FBX works without it |
 | [Python](https://www.python.org/) 3.10 or newer (optional) | Building the Roblox plugin yourself instead of downloading it | python.org |
@@ -25,20 +25,22 @@ Also used, with nothing to install: [Trove](https://github.com/Sleitnick/RbxUtil
 
 ## Installing
 
+**Start at the [Releases page](https://github.com/Zaphrey/kinetic_forge/releases/latest).** Download the files from the latest release there: `kinetic_forge.zip` for Blender and `KineticForge.rbxmx` for Roblox Studio, plus the demo files if you want to [try the demo scene](#try-the-demo-scene). You don't need to clone or download the repo itself.
+
 ### Blender add-on
 
-1. Download `kinetic_forge.zip` from the Releases page. Don't unzip it. To build it yourself instead, see [Building the release files](#building-the-release-files).
+1. Download `kinetic_forge.zip` from the [Releases page](https://github.com/Zaphrey/kinetic_forge/releases/latest). Don't unzip it. To build it yourself instead, see [Building the release files](#building-the-release-files).
 2. In Blender, open **Edit > Preferences**, then:
    1. Under **System > Network**, tick **Allow Online Access**. **Get Extensions** needs it to download Cell Fracture.
-   2. Under **Get Extensions**, search for "Cell Fracture" and click **Install**.
+   2. Install **Cell Fracture**. It's a free Blender add-on, separate from Kinetic Forge, which does the actual cutting when you click **Fracture**. Under **Get Extensions**, search for "Cell Fracture" and click **Install**.
    3. Under **Add-ons**, click the **⌄** menu at the top right, choose **Install from Disk...**, pick `kinetic_forge.zip`, and click **Install from Disk**.
    4. Still under **Add-ons**, make sure both **Cell Fracture** and **Kinetic Forge** are ticked.
-3. Open the panel. In the 3D viewport, select an object so there's an active object, since the panel only shows when there is one. Press **N** to open the sidebar if it's hidden, and click the **Kinetic Forge** tab on its right edge.
+3. Open the panel. In the 3D viewport, select an object so there's an active object, since the panel only shows when there is one. The active object has a **light orange** outline. Other selected objects have a **darker orange** outline: they're selected, but not active. Clicking an object makes it the only selected one and the active one, and **Shift**-clicking adds to the selection and makes that object active. Press **N** to open the sidebar if it's hidden, and click the **Kinetic Forge** tab on its right edge.
 4. (Optional) Hide the constraint empties. Each bond is an empty, so a fractured mesh can fill the viewport with them. To hide them, open the **Overlays** dropdown (the arrow next to the two overlapping circles, at the viewport's top right) and, under **Objects**, untick **Extras** and **Relationship Lines**. Or press **Shift + Alt + Z** to turn all viewport overlays off and on, which also hides the grid and other guides.
 
 ### Roblox plugin
 
-1. Download `KineticForge.rbxmx` from the Releases page.
+1. Download `KineticForge.rbxmx` from the [Releases page](https://github.com/Zaphrey/kinetic_forge/releases/latest).
 2. Put it in Studio's local plugins folder. In Studio, open the **Plugins** tab and click **Plugins Folder**, or paste `%LOCALAPPDATA%\Roblox\Plugins` into File Explorer's address bar.
 3. Make sure it's the only Kinetic Forge file in that folder. An older copy, such as `KineticForge.rbxm`, would load as a second plugin, so delete it.
 4. Open Roblox Studio, or restart it if it was open. Kinetic Forge appears in the **Plugins** tab.
@@ -58,7 +60,7 @@ It writes `KineticForge.rbxmx` straight into the plugins folder, so steps 1 and 
 
 ## Try the demo scene
 
-There are two demo scenes and a model to go with them, made with Kinetic Forge. Download them from the Releases page, next to the add-on and plugin. They're also in the repo's root folder.
+There are two demo scenes and a model to go with them, made with Kinetic Forge. Download them from the [Releases page](https://github.com/Zaphrey/kinetic_forge/releases/latest), next to the add-on and plugin. They're also in the repo's root folder.
 
 - **`UNBAKED_SCENE.blend`**: fractured and set up, with the physics not baked yet. Use it to try simulating and baking.
 - **`BAKED_SCENE.blend`**: the same scene already baked to keyframes. Use it to go straight to Roblox Studio.
@@ -118,6 +120,8 @@ A reference for every part of the add-on and the plugin.
 ### In Blender
 
 The panel is in the 3D viewport's sidebar (press **N**), under the **Kinetic Forge** tab. It only shows while an object is active, so select one first.
+
+**Active and selected objects:** the active object has a **light orange** outline, and other selected objects have a **darker orange** one. Most buttons act on every selected object, but some read the active one. For example, **Copy From Active** copies the active object's rigid body settings to the rest of the selection. To change which object is active without losing the selection, **Shift**-click it once if it's already selected (it turns light orange).
 
 1. **Fracture:** select one or more meshes, set **Cells**, and click **Fracture**.
 2. **Apply:** select the pieces, set **Friction**, **Bounciness**, **Breaking Threshold** and the other rigid body settings, and click **Apply**. This gives the pieces rigid bodies and connects touching pieces with breakable constraints. Click **Apply** again to change the settings later.
@@ -184,7 +188,7 @@ The animation only plays in experiences owned by the same account or group it wa
   - **Not allowed to make HTTP requests:** turn on **File > Experience Settings > Security > Allow HTTP Requests** and click **Save**. In **Plugins > Manage Plugins**, allow Kinetic Forge's HTTP access to `localhost`. Then connect again.
 - **`Missing Joint: <name>` after Sync Keyframes:** a baked object has no matching part in the Studio model. Either the piece was renamed or left out when the pieces were brought into Studio, or the object isn't meant to be in the model, like the ground. Pieces must keep their Blender names.
 - **`N parts turn too fast between frames` after Apply Keyframes:** a few fast-spinning pieces turn more than about 70° in a frame, so they can't land exactly on their keys on those frames. The warning lists how far each one misses. The animation still plays, and is only off on those pieces' fastest frames.
-- **Fracture reports that Cell Fracture is missing:** install Cell Fracture from **Get Extensions** and make sure it's ticked under **Add-ons** (see [Installing](#blender-add-on)).
+- **Fracture reports that Cell Fracture is missing:** Cell Fracture is a separate Blender add-on that Kinetic Forge needs to cut meshes. Install it from **Get Extensions** and make sure it's ticked under **Add-ons** (see [Installing](#blender-add-on)).
 - **Kinetic Forge shows up twice in Studio:** there's more than one Kinetic Forge file in the plugins folder. Keep only the newest `KineticForge.rbxmx`.
 - **Upload Animation doesn't work:** turn on **File > Beta Features > CreateAssetAsync Luau API** and restart Studio.
 
